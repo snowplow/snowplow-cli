@@ -1,12 +1,12 @@
-/**
- * Copyright (c) 2013-present Snowplow Analytics Ltd.
- * All rights reserved.
- * This software is made available by Snowplow Analytics, Ltd.,
- * under the terms of the Snowplow Limited Use License Agreement, Version 1.0
- * located at https://docs.snowplow.io/limited-use-license-1.0
- * BY INSTALLING, DOWNLOADING, ACCESSING, USING OR DISTRIBUTING ANY PORTION
- * OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
- */
+/*
+Copyright (c) 2013-present Snowplow Analytics Ltd.
+All rights reserved.
+This software is made available by Snowplow Analytics, Ltd.,
+under the terms of the Snowplow Limited Use License Agreement, Version 1.0
+located at https://docs.snowplow.io/limited-use-license-1.0
+BY INSTALLING, DOWNLOADING, ACCESSING, USING OR DISTRIBUTING ANY PORTION
+OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
+*/
 
 package validation
 
@@ -146,19 +146,19 @@ func (lookup *DPLookup) GhAnnotateValidations(basePath string) error {
 			return err
 		}
 		if len(v.Info) > 0 {
-			fmt.Printf("::info file=%s::%s\n", rp, strings.Join(v.Info, "%0A"))
+			writeGhAnnotation(ghAnnotationNotice, rp, v.Info...)
 		}
 		if len(v.Warnings) > 0 {
-			fmt.Printf("::warn file=%s::%s\n", rp, strings.Join(v.Warnings, "%0A"))
+			writeGhAnnotation(ghAnnotationWarning, rp, v.Warnings...)
 		}
 		for k, se := range v.WarningsWithPaths {
-			fmt.Printf("::warn file=%s::%s%%0A%s\n", rp, k, strings.Join(se, "%0A"))
+			writeGhAnnotation(ghAnnotationWarning, rp, append([]string{k}, se...)...)
 		}
 		if len(v.Errors) > 0 {
-			fmt.Printf("::error file=%s::%s\n", rp, strings.Join(v.Errors, "%0A"))
+			writeGhAnnotation(ghAnnotationError, rp, v.Errors...)
 		}
 		for k, se := range v.ErrorsWithPaths {
-			fmt.Printf("::error file=%s::%s%%0A%s\n", rp, k, strings.Join(se, "%0A"))
+			writeGhAnnotation(ghAnnotationError, rp, append([]string{k}, se...)...)
 		}
 	}
 

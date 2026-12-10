@@ -271,6 +271,8 @@ func findChanges(local LocalFilesRefsResolved, remote console.DataProductsAndRel
 		if err := finder.addEventSpecChanges(localDp); err != nil {
 			return nil, err
 		}
+	}
+	for _, localDp := range local.DataProudcts {
 		finder.addEventSpecDeletes(localDp)
 	}
 
@@ -481,8 +483,8 @@ func findTriggerChanges(local []console.RemoteTrigger, remote []console.RemoteTr
 		rt, remoteExists := remoteById[lt.Id]
 		if !remoteExists {
 			differentTriggerSet = true
-		} else {
-			differentTextData = (lt.Url != rt.Url || lt.Description != rt.Description || !util.StringSlicesEqual(lt.AppIds, rt.AppIds))
+		} else if lt.Url != rt.Url || lt.Description != rt.Description || !util.StringSlicesEqual(lt.AppIds, rt.AppIds) {
+			differentTextData = true
 		}
 		localImage := localImagesByTriggerId[lt.Id]
 		remoteImageHash := getRemoteImageHashFromTriggerAndHashes(rt, remoteImageHashById)
