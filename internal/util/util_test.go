@@ -173,6 +173,12 @@ func Test_ResourceNameToFileName(t *testing.T) {
 		"Normal data product name": "normal-data-product-name",
 		"/щ💡test":                  "-test",
 		"lpt1":                     "unnamed",
+		"..":                       "unnamed",
+		".":                        "unnamed",
+		"...":                      "unnamed",
+		"com.example":              "com.example",
+		".hidden":                  ".hidden",
+		`..\..\evil`:               "..-..-evil",
 		longName:                   expectedLongNameTruncated,
 		strings.Repeat("b", 200):   strings.Repeat("b", 200),
 	}

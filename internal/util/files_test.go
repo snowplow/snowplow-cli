@@ -460,3 +460,143 @@ func TestCreateSourceAppsPathHandlingImageFolder(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateDataStructures_DotsOnlyVendorStaysInside(t *testing.T) {
+	ds := DataStructure{
+		Meta: DataStructureMeta{SchemaType: "entity"},
+		Data: map[string]any{
+			"self": map[string]any{
+				"vendor":  "..",
+				"name":    "escaped",
+				"format":  "jsonschema",
+				"version": "1-0-0",
+			},
+			"schema": "string"},
+	}
+
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "data-structures")
+	files := Files{DataStructuresLocation: dir, ExtentionPreference: "yaml"}
+
+	err := files.CreateDataStructures([]DataStructure{ds}, true)
+	if err != nil {
+		t.Fatalf("CreateDataStructures failed: %s", err)
+	}
+
+	inside := filepath.Join(dir, "unnamed", "escaped.yaml")
+	if _, err := os.Stat(inside); err != nil {
+		t.Fatalf("%s should exist: %s", inside, err)
+	}
+
+	outside := filepath.Join(parent, "escaped.yaml")
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("%s should not exist", outside)
+	}
+}
+
+func TestWriteSerializableToFile_RefusesNameLeavingDir(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "data-products")
+	if err := os.Mkdir(dir, os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := WriteSerializableToFile(map[string]string{"a": "b"}, dir, "../escaped", "yaml", "")
+	if err == nil {
+		t.Fatal("expected an error for a name that leaves the folder")
+	}
+
+	outside := filepath.Join(parent, "escaped.yaml")
+	if !strings.Contains(err.Error(), outside) {
+		t.Fatalf("error should name %s, got: %s", outside, err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("%s should not exist", outside)
+	}
+}
+
+func Test_mkdirInside(t *testing.T) {
+	t.Run("CreatesMissingParentAndFolder", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "data-structures")
+
+		path, err := mkdirInside(dir, "com.example")
+		if err != nil {
+			t.Fatalf("mkdirInside failed: %s", err)
+		}
+
+		expectedPath := filepath.Join(dir, "com.example")
+		if path != expectedPath {
+			t.Fatalf("expected path %s, got %s", expectedPath, path)
+		}
+		if info, err := os.Stat(expectedPath); err != nil || !info.IsDir() {
+			t.Fatalf("%s should be a folder", expectedPath)
+		}
+	})
+
+	t.Run("RefusesNameLeavingDir", func(t *testing.T) {
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "data-structures")
+
+		_, err := mkdirInside(dir, "../escaped")
+		if err == nil {
+			t.Fatal("expected an error for a name that leaves the folder")
+		}
+
+		outside := filepath.Join(parent, "escaped")
+		if !strings.Contains(err.Error(), outside) {
+			t.Fatalf("error should name %s, got: %s", outside, err)
+		}
+		if _, err := os.Stat(outside); !os.IsNotExist(err) {
+			t.Fatalf("%s should not exist", outside)
+		}
+	})
+}
+
+func TestWriteImage(t *testing.T) {
+	image := &Image{Ext: ".png", Data: []byte("image-bytes")}
+
+	t.Run("WritesInsideDir", func(t *testing.T) {
+		files := Files{DataProductsLocation: t.TempDir(), ImagesLocation: "images"}
+		dir, err := files.CreateImageFolder()
+		if err != nil {
+			t.Fatalf("CreateImageFolder failed: %s", err)
+		}
+
+		relativePath, err := files.WriteImage("trigger", dir, image)
+		if err != nil {
+			t.Fatalf("WriteImage failed: %s", err)
+		}
+
+		expectedRelativePath := "./" + filepath.Join("images", "trigger.png")
+		if relativePath != expectedRelativePath {
+			t.Fatalf("expected relative path %s, got %s", expectedRelativePath, relativePath)
+		}
+
+		written, err := os.ReadFile(filepath.Join(dir, "trigger.png"))
+		if err != nil {
+			t.Fatalf("image should exist: %s", err)
+		}
+		if string(written) != "image-bytes" {
+			t.Fatalf("unexpected image content: %s", written)
+		}
+	})
+
+	t.Run("RefusesNameLeavingDir", func(t *testing.T) {
+		dataProducts := t.TempDir()
+		files := Files{DataProductsLocation: dataProducts, ImagesLocation: "images"}
+		dir, err := files.CreateImageFolder()
+		if err != nil {
+			t.Fatalf("CreateImageFolder failed: %s", err)
+		}
+
+		_, err = files.WriteImage("../escaped", dir, image)
+		if err == nil {
+			t.Fatal("expected an error for a name that leaves the folder")
+		}
+
+		outside := filepath.Join(dataProducts, "escaped.png")
+		if _, err := os.Stat(outside); !os.IsNotExist(err) {
+			t.Fatalf("%s should not exist", outside)
+		}
+	})
+}

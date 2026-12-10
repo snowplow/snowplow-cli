@@ -60,10 +60,7 @@ func (f Files) CreateDataStructures(dss []model.DataStructure, isPlain bool) err
 	}
 
 	for originalVendor, schemas := range vendorToSchemas {
-		uniqueVendorName := vendorMapping[originalVendor]
-		vendorPath := filepath.Join(f.DataStructuresLocation, uniqueVendorName)
-
-		err := os.MkdirAll(vendorPath, os.ModePerm)
+		vendorPath, err := mkdirInside(f.DataStructuresLocation, vendorMapping[originalVendor])
 		if err != nil {
 			return err
 		}
@@ -206,8 +203,7 @@ func (f Files) CreateImageFolder() (string, error) {
 }
 
 func (f Files) WriteImage(name string, dir string, image *model.Image) (string, error) {
-	filePath := filepath.Join(dir, fmt.Sprintf("%s%s", name, image.Ext))
-	err := os.WriteFile(filePath, image.Data, 0644)
+	filePath, err := writeFileInside(dir, fmt.Sprintf("%s%s", name, image.Ext), image.Data)
 	if err != nil {
 		return "", err
 	}
@@ -235,6 +231,43 @@ func (f Files) WriteImage(name string, dir string, image *model.Image) (string, 
 	return relativePath, err
 }
 
+func mkdirInside(dir string, name string) (string, error) {
+	err := os.MkdirAll(dir, os.ModePerm)
+	if err != nil {
+		return "", err
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+
+	path := filepath.Join(dir, name)
+	err = root.MkdirAll(name, os.ModePerm)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+
+	return path, nil
+}
+
+func writeFileInside(dir string, fileName string, data []byte) (string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+
+	path := filepath.Join(dir, fileName)
+	err = root.WriteFile(fileName, data, 0644)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+
+	return path, nil
+}
+
 func WriteSerializableToFile(body any, dir string, name string, ext string, yamlPrefix string) (string, error) {
 	var bytes []byte
 	var err error
@@ -254,8 +287,7 @@ func WriteSerializableToFile(body any, dir string, name string, ext string, yaml
 		}
 	}
 
-	filePath := filepath.Join(dir, fmt.Sprintf("%s.%s", name, ext))
-	err = os.WriteFile(filePath, bytes, 0644)
+	filePath, err := writeFileInside(dir, fmt.Sprintf("%s.%s", name, ext), bytes)
 	if err != nil {
 		return "", err
 	}

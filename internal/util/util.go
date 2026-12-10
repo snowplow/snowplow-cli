@@ -160,7 +160,7 @@ func ResourceNameToFileName(s string) string {
 	invalidPathCharacters := regexp.MustCompile(`[ /\\]`)
 	t := invalidPathCharacters.ReplaceAllLiteralString(reservedWindowsNamesRegex.ReplaceAllLiteralString(allPrintableAsciiNegates.ReplaceAllLiteralString(s, ""), ""), "-")
 	res := strings.ToLower(strings.ReplaceAll(strings.Trim(t, " "), " ", "-"))
-	if len(res) == 0 {
+	if strings.Trim(res, ".") == "" {
 		return "unnamed"
 	}
 	// truncated length to avoid FS name length limits
