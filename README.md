@@ -135,7 +135,7 @@ Get a project and your coding agent ready for [Snowplow Signals](https://docs.sn
 snowplow-cli signals setup
 ```
 
-You need [Node.js](https://nodejs.org/) 18 or later.
+You need [Node.js](https://nodejs.org/) 24.15 or later.
 
 To check existing Signals credentials in `.env` you can use:
 
