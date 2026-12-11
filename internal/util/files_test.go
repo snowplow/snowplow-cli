@@ -515,6 +515,76 @@ func TestWriteSerializableToFile_RefusesNameLeavingDir(t *testing.T) {
 	}
 }
 
+func TestWriteSerializableToFile_RefusesSymlinkLeavingDir(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "data-products")
+	if err := os.Mkdir(dir, os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(parent, "target.yaml")
+	if err := os.WriteFile(target, []byte("untouched"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "target.yaml"), filepath.Join(dir, "linked.yaml")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := WriteSerializableToFile(map[string]string{"a": "b"}, dir, "linked", "yaml", "")
+	if err == nil {
+		t.Fatal("expected an error for a symlink that leaves the folder")
+	}
+
+	content, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "untouched" {
+		t.Fatalf("%s should be untouched, got: %s", target, content)
+	}
+}
+
+func TestCreateDataStructures_RefusesVendorSymlinkLeavingDir(t *testing.T) {
+	ds := DataStructure{
+		Meta: DataStructureMeta{SchemaType: "entity"},
+		Data: map[string]any{
+			"self": map[string]any{
+				"vendor":  "com.example",
+				"name":    "escaped",
+				"format":  "jsonschema",
+				"version": "1-0-0",
+			},
+			"schema": "string"},
+	}
+
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "data-structures")
+	outside := filepath.Join(parent, "outside")
+	if err := os.Mkdir(dir, os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(outside, os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "outside"), filepath.Join(dir, "com.example")); err != nil {
+		t.Fatal(err)
+	}
+
+	files := Files{DataStructuresLocation: dir, ExtentionPreference: "yaml"}
+	err := files.CreateDataStructures([]DataStructure{ds}, true)
+	if err == nil {
+		t.Fatal("expected an error for a vendor folder that leaves the output folder")
+	}
+
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("%s should stay empty, got %d entries", outside, len(entries))
+	}
+}
+
 func Test_mkdirInside(t *testing.T) {
 	t.Run("CreatesMissingParentAndFolder", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "data-structures")
