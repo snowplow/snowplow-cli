@@ -35,7 +35,7 @@ func GetOrganizations(ctx context.Context, accessToken, consoleHost string) ([]O
 		return nil, err
 	}
 
-	addStandardHeadersWithJwt(req, ctx, accessToken)
+	addStandardHeadersWithJwt(req, accessToken)
 
 	client := &http.Client{
 		Transport: &loggingRoundTripper{
