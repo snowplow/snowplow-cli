@@ -123,10 +123,6 @@ func apiKeyTokenRequest(ctx context.Context, baseUrl string, apiKeyId string, ap
 	req.Header.Add("X-Api-Key-Id", apiKeyId)
 	req.Header.Add("X-Api-Key", apiKeySecret)
 	req.Header.Add("X-Snowplow-Cli", util.VersionInfo)
-
-	if fromMCP, ok := ctx.Value(util.MCPSourceContextKey{}).(bool); ok && fromMCP {
-		req.Header.Add("X-Snowplow-Cli-Source", "mcp")
-	}
 	return req, nil
 }
 
@@ -136,7 +132,7 @@ func ConsoleRequest(method string, path string, client *ApiClient, cnx context.C
 		return req, err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 
 	return req, err
 }
@@ -149,18 +145,14 @@ func DoConsoleRequest(method string, path string, client *ApiClient, cnx context
 	return client.Http.Do(req)
 }
 
-func addStandardHeaders(req *http.Request, cnx context.Context, client *ApiClient) {
-	addStandardHeadersWithJwt(req, cnx, client.Jwt)
+func addStandardHeaders(req *http.Request, client *ApiClient) {
+	addStandardHeadersWithJwt(req, client.Jwt)
 }
 
-func addStandardHeadersWithJwt(req *http.Request, cnx context.Context, jwt string) {
+func addStandardHeadersWithJwt(req *http.Request, jwt string) {
 	auth := "Bearer " + jwt
 	req.Header.Add("Authorization", auth)
 	req.Header.Add("X-Snowplow-Cli", util.VersionInfo)
-
-	if fromMCP, ok := cnx.Value(util.MCPSourceContextKey{}).(bool); ok && fromMCP {
-		req.Header.Add("X-Snowplow-Cli-Source", "mcp")
-	}
 }
 
 func closeBody(ctx context.Context, body io.Closer) {

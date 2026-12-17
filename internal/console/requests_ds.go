@@ -93,7 +93,7 @@ func Validate(cnx context.Context, client *ApiClient, ds model.DataStructure) (*
 		return nil, err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 	resp, err := client.Http.Do(req)
 	if err != nil {
 		return nil, err
@@ -165,7 +165,7 @@ func publish(cnx context.Context, client *ApiClient, from DataStructureEnv, to D
 		return nil, err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 	if isPatch {
 		q := req.URL.Query()
 		q.Add("patch", "true")
@@ -249,7 +249,7 @@ func GetDataStructureListing(cnx context.Context, client *ApiClient) ([]ListResp
 		return nil, err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 	resp, err := client.Http.Do(req)
 	if err != nil {
 		return nil, err
@@ -278,7 +278,7 @@ func GetDataStructureDeployments(cnx context.Context, client *ApiClient, dsHash 
 		return nil, err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 	resp, err := client.Http.Do(req)
 	if err != nil {
 		return nil, err
@@ -358,7 +358,7 @@ func getLatestSchemaVersions(cnx context.Context, client *ApiClient) (map[string
 		return nil, err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 	resp, err := client.Http.Do(req)
 	if err != nil {
 		return nil, err
@@ -419,7 +419,7 @@ func GetAllDataStructuresDrafts(cnx context.Context, client *ApiClient, match []
 		return nil, err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 	resp, err := client.Http.Do(req)
 	if err != nil {
 		return nil, err
@@ -513,7 +513,7 @@ func patchMeta(cnx context.Context, client *ApiClient, ds *model.DataStructureSe
 		return err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 
 	resp, err := client.Http.Do(req)
 	if err != nil {

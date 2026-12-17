@@ -67,7 +67,7 @@ func fetchMigration(cnx context.Context, client *ApiClient, destination string, 
 		return nil, err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 
 	resp, err := client.Http.Do(req)
 	if err != nil {
@@ -103,7 +103,7 @@ func fetchDestinations(cnx context.Context, client *ApiClient) ([]destination, e
 		return nil, err
 	}
 
-	addStandardHeaders(req, cnx, client)
+	addStandardHeaders(req, client)
 
 	resp, err := client.Http.Do(req)
 	if err != nil {

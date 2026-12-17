@@ -20,7 +20,7 @@
 
 **Help text is documentation:** The hidden `generate-docs` command (`cmd/docs.go`) builds the markdown command reference from the Cobra tree, so `Short` / `Long` / `Example` strings and flag descriptions are user-facing copy.
 
-**File formats:** The JSON schemas in `internal/validation/schema/` are embedded and used for local validation of data structures, data products and source apps. When changing a file format or the types in `internal/model`, update the matching schema.
+**File formats:** The JSON schemas in `internal/validation/schema/` define the data structure, data product and source app file formats. Generated files link to them, and the data product and source app schemas are embedded for local validation. When changing a file format or the types in `internal/model`, update the matching schema.
 
 **Logging:** Use `slog` via `internal/logging`. Don't write to stdout/stderr directly from command code. Respect `--debug`, `--quiet`, `--silent`, `--json-output` — these are persistent root flags and `snplog.InitLogging(cmd)` wires them up.
 
@@ -69,7 +69,3 @@ The other pages in that folder (`index.md`, `data-structures/`, `tracking-plans/
 - **Console API calls go through `internal/console`.** Don't reach for `net/http` directly from command code.
 - **Keep `cmd/` thin.** It should be argument parsing, flag wiring, and a call into `internal/`. Business logic belongs in `internal/`.
 - **Tests live next to the code** (`*_test.go`). `internal/testdata/` holds fixtures.
-
-# MCP server
-
-The MCP server in this repo (`cmd/mcp.go`) was an experiment. It's not expected to get any updates, and will probably be deprecated in the future.

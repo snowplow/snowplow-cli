@@ -31,8 +31,7 @@ Get credentials: https://docs.snowplow.io/docs/using-the-snowplow-console/managi
 	Example: `  $ snowplow-cli login
   $ snowplow-cli setup
   $ snowplow-cli data-structures download
-  $ snowplow-cli ds validate
-  $ snowplow-cli mcp`,
+  $ snowplow-cli ds validate`,
 	Version: util.Version,
 }
 
@@ -64,7 +63,6 @@ Then on:
 	RootCmd.PersistentFlags().Bool("json-output", false, "Log output as json")
 	RootCmd.AddCommand(ds.DataStructuresCmd)
 	RootCmd.AddCommand(dp.DataProductsCmd)
-	RootCmd.AddCommand(McpCmd)
 	RootCmd.AddCommand(LoginCmd)
 	RootCmd.AddCommand(LogoutCmd)
 	RootCmd.AddCommand(SetupCmd)

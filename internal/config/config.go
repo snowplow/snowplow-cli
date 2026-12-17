@@ -44,12 +44,12 @@ type rawAppConfig struct {
 	Console map[string]string `yaml:"console"`
 }
 
-func loadEnvFiles(cmd *cobra.Command, baseDir string) error {
+func loadEnvFiles(cmd *cobra.Command) error {
 	envFile, _ := cmd.Flags().GetString("env-file")
 	isExplicitFile := envFile != ""
 	envFilePaths := []string{envFile}
 	if !isExplicitFile {
-		envFilePaths = defaultEnvFilePaths(baseDir)
+		envFilePaths = defaultEnvFilePaths()
 	}
 
 	slog.Debug("looking for .env files at", "paths", strings.Join(envFilePaths, "\n"))
@@ -74,19 +74,12 @@ func loadEnvFiles(cmd *cobra.Command, baseDir string) error {
 	return nil
 }
 
-func defaultEnvFilePaths(baseDir string) []string {
+func defaultEnvFilePaths() []string {
 	var envFilePaths []string
 
-	workingDir := baseDir
-	if workingDir == "" {
-		cwd, err := os.Getwd()
-		if err == nil {
-			workingDir = cwd
-		}
-	}
-
-	if workingDir != "" {
-		envFilePaths = append(envFilePaths, filepath.Join(workingDir, ".env"))
+	cwd, err := os.Getwd()
+	if err == nil {
+		envFilePaths = append(envFilePaths, filepath.Join(cwd, ".env"))
 	}
 
 	home, err := os.UserHomeDir()
@@ -103,19 +96,15 @@ func defaultEnvFilePaths(baseDir string) []string {
 }
 
 func InitConsoleConfig(cmd *cobra.Command) error {
-	return initConsoleConfigWithOptions(cmd, false, "")
+	return initConsoleConfigWithOptions(cmd, false)
 }
 
 func InitConsoleConfigForSetup(cmd *cobra.Command) error {
-	return initConsoleConfigWithOptions(cmd, true, "")
+	return initConsoleConfigWithOptions(cmd, true)
 }
 
-func InitConsoleConfigWithBaseDir(cmd *cobra.Command, baseDir string) error {
-	return initConsoleConfigWithOptions(cmd, false, baseDir)
-}
-
-func initConsoleConfigWithOptions(cmd *cobra.Command, skipMissingCheck bool, baseDir string) error {
-	if err := loadEnvFiles(cmd, baseDir); err != nil {
+func initConsoleConfigWithOptions(cmd *cobra.Command, skipMissingCheck bool) error {
+	if err := loadEnvFiles(cmd); err != nil {
 		return fmt.Errorf("failed to load .env file: %w", err)
 	}
 
