@@ -26,4 +26,5 @@ var EventsCmd = &cobra.Command{
 
 func init() {
 	EventsCmd.AddCommand(sendCmd)
+	EventsCmd.AddCommand(receiveCmd)
 }
