@@ -89,8 +89,8 @@ func TestPoll_KeepsLastGoodVersionOfBrokenFile(t *testing.T) {
 
 	writeFile(t, file, "broken now")
 	changed, problems := w.poll()
-	if !changed {
-		t.Fatal("expected a change")
+	if changed {
+		t.Fatal("a file that failed to load was reported as a change")
 	}
 	if len(problems) != 1 || problems[0].Error() != "a.yaml: broken" {
 		t.Fatalf("problems=%v", problems)
@@ -207,5 +207,71 @@ func TestPoll_KeepsLastGoodVersionOfEmptiedFile(t *testing.T) {
 	}
 	if diff := cmp.Diff(map[string]string{file: "one", added: "two"}, w.good); diff != "" {
 		t.Fatal(diff)
+	}
+}
+
+func TestPoll_RetriesFileThatCouldNotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.yaml")
+	writeFile(t, file, "one")
+	err := os.Chmod(file, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newWatched([]string{dir}, textParser)
+
+	changed, problems := w.poll()
+	if changed || len(problems) != 1 {
+		t.Fatalf("unreadable file: changed=%v problems=%v", changed, problems)
+	}
+	changed, problems = w.poll()
+	if changed || len(problems) != 0 {
+		t.Fatalf("the same failure was reported twice: changed=%v problems=%v", changed, problems)
+	}
+
+	err = os.Chmod(file, 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, problems = w.poll()
+	if !changed || len(problems) != 0 || w.good[file] != "one" {
+		t.Fatalf("readable again: changed=%v problems=%v good=%v", changed, problems, w.good)
+	}
+}
+
+func TestPoll_FollowsSymlinkedFiles(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "target.yaml")
+	writeFile(t, target, "one")
+	dir := t.TempDir()
+	link := filepath.Join(dir, "a.yaml")
+	err := os.Symlink(target, link)
+	if err != nil {
+		t.Skip("symlinks are not available here")
+	}
+	err = os.Symlink(t.TempDir(), filepath.Join(dir, "folder.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "dangling.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newWatched([]string{dir}, textParser)
+
+	changed, problems := w.poll()
+	if !changed || len(problems) != 0 {
+		t.Fatalf("first poll: changed=%v problems=%v", changed, problems)
+	}
+	if diff := cmp.Diff(map[string]string{link: "one"}, w.good); diff != "" {
+		t.Fatal(diff)
+	}
+
+	writeFile(t, target, "one more")
+	changed, problems = w.poll()
+	if !changed || len(problems) != 0 || w.good[link] != "one more" {
+		t.Fatalf("edited target: changed=%v problems=%v good=%v", changed, problems, w.good)
 	}
 }

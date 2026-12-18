@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -125,5 +126,41 @@ func TestContainerCreateArgs(t *testing.T) {
 	}
 	if slices.Index(args, c.image) < slices.Index(args, "--publish") {
 		t.Fatal("docker options must come before the image")
+	}
+}
+
+func TestParseLeftover(t *testing.T) {
+	cases := map[string]leftover{
+		"4e023b8dbc60 57776/3f8cb7e0": {id: "4e023b8dbc60", label: "57776/3f8cb7e0"},
+		"4e023b8dbc60":                {id: "4e023b8dbc60"},
+	}
+	for inspected, want := range cases {
+		if diff := cmp.Diff(want, parseLeftover(inspected), cmp.AllowUnexported(leftover{})); diff != "" {
+			t.Fatalf("%q: %s", inspected, diff)
+		}
+	}
+}
+
+func TestClear_RefusesContainersItMustNotRemove(t *testing.T) {
+	f := newFeed(newIgluCentral("http://unused.invalid"))
+	server := httptest.NewServer(f.exposed())
+	t.Cleanup(server.Close)
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := owner{feedHost: host, feedPort: port, session: f.session}
+	newcomer := container{port: 9191, owner: owner{feedHost: host, feedPort: "1", session: "other"}}
+
+	err = newcomer.clear(t.Context(), leftover{id: "abc", label: running.label()})
+	if err == nil || err.Error() != "another events receive is already running on port 9191" {
+		t.Fatalf("live owner: err=%v", err)
+	}
+
+	for _, label := range []string{"", "a-label-without-a-port"} {
+		err = newcomer.clear(t.Context(), leftover{id: "abc", label: label})
+		if err == nil || !strings.Contains(err.Error(), "snowplow-cli-micro-9191 exists and was not started by events receive") {
+			t.Fatalf("label %q: err=%v", label, err)
+		}
 	}
 }

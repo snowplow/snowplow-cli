@@ -80,12 +80,9 @@ func (c container) createArgs() []string {
 }
 
 func (c container) start(ctx context.Context, config []byte) error {
-	if c.exists(ctx) {
-		if c.ownerAlive(ctx) {
-			return fmt.Errorf("another events receive is already running on port %d", c.port)
-		}
-		slog.Debug("removing the Micro container left by an earlier run", "container", c.name())
-		err := c.removeLeftover(ctx)
+	found, exists := c.leftover(ctx)
+	if exists {
+		err := c.clear(ctx, found)
 		if err != nil {
 			return err
 		}
@@ -115,24 +112,37 @@ func (c container) follow(ctx context.Context, stdout io.Writer, stderr io.Write
 	return errMicroStopped
 }
 
-func (c container) exists(ctx context.Context) bool {
-	_, err := docker(ctx, nil, "container", "inspect", c.name())
-	return err == nil
+type leftover struct {
+	id    string
+	label string
 }
 
-func (c container) ownerAlive(ctx context.Context) bool {
-	label, err := docker(ctx, nil, "container", "inspect", "--format", `{{index .Config.Labels "`+ownerLabel+`"}}`, c.name())
+func parseLeftover(inspected string) leftover {
+	id, label, _ := strings.Cut(inspected, " ")
+	return leftover{id: id, label: label}
+}
+
+func (c container) leftover(ctx context.Context) (leftover, bool) {
+	inspected, err := docker(ctx, nil, "container", "inspect", "--format", `{{.Id}} {{index .Config.Labels "`+ownerLabel+`"}}`, c.name())
 	if err != nil {
-		return false
+		return leftover{}, false
 	}
-	probe, found := c.owner.probeOf(label)
-	if !found {
-		return false
+	return parseLeftover(inspected), true
+}
+
+func (c container) clear(ctx context.Context, found leftover) error {
+	probe, ours := c.owner.probeOf(found.label)
+	if !ours {
+		return fmt.Errorf("a container named %s exists and was not started by events receive, remove it or use another port", c.name())
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
-	return responds(ctx, probe, http.StatusNoContent)
+	if responds(ctx, probe, http.StatusNoContent) {
+		return fmt.Errorf("another events receive is already running on port %d", c.port)
+	}
+	slog.Debug("removing the Micro container left by an earlier run", "container", c.name())
+	return forceRemove(ctx, found.id)
 }
 
 func (c container) remove(ctx context.Context) error {
@@ -144,12 +154,6 @@ func (c container) remove(ctx context.Context) error {
 		return err
 	}
 	return forceRemove(ctx, id)
-}
-
-func (c container) removeLeftover(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
-	defer cancel()
-	return forceRemove(ctx, c.name())
 }
 
 func forceRemove(ctx context.Context, target string) error {

@@ -89,8 +89,9 @@ func writeJSON(w http.ResponseWriter, body []byte) {
 }
 
 type centralEntry struct {
-	body  []byte
-	found bool
+	body    []byte
+	found   bool
+	fetched time.Time
 }
 
 type igluCentral struct {
@@ -98,6 +99,7 @@ type igluCentral struct {
 	client  *http.Client
 	mu      sync.Mutex
 	cache   map[schemaKey]centralEntry
+	missTTL time.Duration
 }
 
 func newIgluCentral(baseURL string) *igluCentral {
@@ -105,6 +107,7 @@ func newIgluCentral(baseURL string) *igluCentral {
 		baseURL: baseURL,
 		client:  &http.Client{Timeout: 10 * time.Second},
 		cache:   map[schemaKey]centralEntry{},
+		missTTL: time.Minute,
 	}
 }
 
@@ -112,7 +115,7 @@ func (c *igluCentral) lookup(ctx context.Context, key schemaKey) ([]byte, bool, 
 	c.mu.Lock()
 	entry, cached := c.cache[key]
 	c.mu.Unlock()
-	if cached {
+	if cached && (entry.found || time.Since(entry.fetched) < c.missTTL) {
 		return entry.body, entry.found, nil
 	}
 
@@ -148,7 +151,7 @@ func (c *igluCentral) fetch(ctx context.Context, key schemaKey) (centralEntry, e
 		}
 		return centralEntry{body: body, found: true}, nil
 	case http.StatusNotFound, http.StatusForbidden:
-		return centralEntry{}, nil
+		return centralEntry{fetched: time.Now()}, nil
 	default:
 		return centralEntry{}, fmt.Errorf("unexpected status %s", resp.Status)
 	}
@@ -198,13 +201,22 @@ func isSingleAddress(host string) bool {
 func listenForContainers(ctx context.Context) (net.Listener, error) {
 	config := net.ListenConfig{}
 	if runtime.GOOS == "linux" {
-		gateway, err := docker(ctx, nil, "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}")
-		if err == nil && isSingleAddress(gateway) {
-			listener, err := config.Listen(ctx, "tcp", net.JoinHostPort(gateway, "0"))
-			if err == nil {
-				return listener, nil
-			}
+		listener, err := listenOnBridge(ctx, config)
+		if err == nil {
+			return listener, nil
 		}
+		slog.Warn("could not listen on the Docker bridge address, using 127.0.0.1, which Micro reaches only with Docker Desktop", "error", err)
 	}
 	return config.Listen(ctx, "tcp", "127.0.0.1:0")
+}
+
+func listenOnBridge(ctx context.Context, config net.ListenConfig) (net.Listener, error) {
+	gateway, err := docker(ctx, nil, "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}")
+	if err != nil {
+		return nil, err
+	}
+	if !isSingleAddress(gateway) {
+		return nil, fmt.Errorf("unexpected bridge gateway %q", gateway)
+	}
+	return config.Listen(ctx, "tcp", net.JoinHostPort(gateway, "0"))
 }

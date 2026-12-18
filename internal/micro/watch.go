@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 )
@@ -31,11 +32,12 @@ type watched[T any] struct {
 	parse     parser[T]
 	stamps    map[string]stamp
 	good      map[string]T
+	failures  map[string]string
 	scanError string
 }
 
 func newWatched[T any](roots []string, parse parser[T]) *watched[T] {
-	return &watched[T]{roots: roots, parse: parse, stamps: map[string]stamp{}, good: map[string]T{}}
+	return &watched[T]{roots: roots, parse: parse, stamps: map[string]stamp{}, good: map[string]T{}, failures: map[string]string{}}
 }
 
 func (w *watched[T]) poll() (bool, []error) {
@@ -49,36 +51,52 @@ func (w *watched[T]) poll() (bool, []error) {
 	}
 	w.scanError = ""
 
-	if maps.Equal(current, w.stamps) {
-		return false, nil
-	}
-
+	changed := false
 	var problems []error
 	for _, file := range slices.Sorted(maps.Keys(current)) {
-		if previous, seen := w.stamps[file]; seen && previous == current[file] {
-			continue
-		}
-		if current[file].size == 0 {
-			problems = append(problems, fmt.Errorf("%s: the file is empty", file))
+		if previous, read := w.stamps[file]; read && previous == current[file] {
 			continue
 		}
 		value, found, err := w.parse(file)
-		switch {
-		case err != nil:
-			problems = append(problems, err)
-		case found:
+		if current[file].size == 0 {
+			err = fmt.Errorf("%s: the file is empty", file)
+		}
+		if err != nil {
+			delete(w.stamps, file)
+			if w.failures[file] != err.Error() {
+				w.failures[file] = err.Error()
+				problems = append(problems, err)
+			}
+			continue
+		}
+		delete(w.failures, file)
+		w.stamps[file] = current[file]
+		changed = true
+		if found {
 			w.good[file] = value
-		default:
+		} else {
 			delete(w.good, file)
 		}
 	}
-	maps.DeleteFunc(w.good, func(file string, _ T) bool {
+
+	for file := range w.stamps {
+		if _, exists := current[file]; !exists {
+			delete(w.stamps, file)
+			changed = true
+		}
+	}
+	for file := range w.good {
+		if _, exists := current[file]; !exists {
+			delete(w.good, file)
+			changed = true
+		}
+	}
+	maps.DeleteFunc(w.failures, func(file string, _ string) bool {
 		_, exists := current[file]
 		return !exists
 	})
-	w.stamps = current
 
-	return true, problems
+	return changed, problems
 }
 
 func (w *watched[T]) files() []string {
@@ -98,12 +116,15 @@ func scan(roots []string) (map[string]stamp, error) {
 			if entry.IsDir() || !isResourceFile(path) {
 				return nil
 			}
-			info, err := entry.Info()
+			info, err := os.Stat(path)
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			if err != nil {
 				return err
+			}
+			if !info.Mode().IsRegular() {
+				return nil
 			}
 			stamps[path] = stamp{modTime: info.ModTime().UnixNano(), size: info.Size()}
 			return nil

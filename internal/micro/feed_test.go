@@ -177,3 +177,22 @@ func TestIsSingleAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestFeed_AsksIgluCentralAgainOnceAMissIsOld(t *testing.T) {
+	central := newCentralStub(t)
+	central.status.Store(http.StatusNotFound)
+	registry := newIgluCentral(central.server.URL)
+	registry.missTTL = 0
+	f := newFeed(registry)
+
+	code, _, _ := get(t, f.handler(), "/schemas/com.vendor/new/jsonschema/1-0-0")
+	if code != http.StatusNotFound {
+		t.Fatalf("code=%d", code)
+	}
+
+	central.status.Store(http.StatusOK)
+	code, body, _ := get(t, f.handler(), "/schemas/com.vendor/new/jsonschema/1-0-0")
+	if code != http.StatusOK || body != "central:/schemas/com.vendor/new/jsonschema/1-0-0" || central.hits.Load() != 2 {
+		t.Fatalf("code=%d body=%s hits=%d", code, body, central.hits.Load())
+	}
+}
