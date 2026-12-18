@@ -13,6 +13,7 @@ package micro
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -66,17 +67,57 @@ func TestIsAlreadyGone(t *testing.T) {
 	}
 }
 
+func TestOwner_IsFoundAliveThroughItsLabel(t *testing.T) {
+	f := newFeed(newIgluCentral("http://unused.invalid"))
+	server := httptest.NewServer(f.exposed())
+	t.Cleanup(server.Close)
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := owner{feedHost: host, feedPort: port, session: f.session}
+	newcomer := owner{feedHost: host, feedPort: "1", session: "other"}
+
+	probe, found := newcomer.probeOf(running.label())
+	if !found || !responds(t.Context(), probe, http.StatusNoContent) {
+		t.Fatalf("a live owner was not recognised: probe=%s found=%v", probe, found)
+	}
+
+	gone := owner{feedHost: host, feedPort: port, session: "session of a killed run"}
+	probe, found = newcomer.probeOf(gone.label())
+	if !found || responds(t.Context(), probe, http.StatusNoContent) {
+		t.Fatalf("a dead owner was taken for a live one: probe=%s found=%v", probe, found)
+	}
+
+	server.Close()
+	probe, _ = newcomer.probeOf(running.label())
+	if responds(t.Context(), probe, http.StatusNoContent) {
+		t.Fatal("an owner whose feed is closed was taken for a live one")
+	}
+}
+
+func TestOwner_IgnoresLabelsItDidNotWrite(t *testing.T) {
+	for _, label := range []string{"", "no-separator"} {
+		probe, found := owner{feedHost: "127.0.0.1"}.probeOf(label)
+		if found {
+			t.Fatalf("%q gave a probe: %s", label, probe)
+		}
+	}
+}
+
 func TestContainerCreateArgs(t *testing.T) {
-	c := container{image: "snowplow/snowplow-micro:1.2.3", port: 9191, owner: "run-1"}
+	c := container{image: "snowplow/snowplow-micro:1.2.3", port: 9191, owner: owner{feedHost: "127.0.0.1", feedPort: "4000", session: "abc"}}
 
 	args := c.createArgs()
 
 	want := []string{
 		"create", "--rm",
 		"--name", "snowplow-cli-micro-9191",
-		"--label", "snowplow-cli.owner=run-1",
+		"--label", "snowplow-cli.owner=4000/abc",
+		"--add-host", "host.docker.internal:host-gateway",
 		"--publish", "127.0.0.1:9191:9090",
 		"snowplow/snowplow-micro:1.2.3",
+		"--iglu", "/config/iglu.json",
 		"--output-json",
 	}
 	if diff := cmp.Diff(want, args); diff != "" {

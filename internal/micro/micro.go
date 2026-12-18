@@ -16,13 +16,65 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
-
-	"github.com/google/uuid"
+	"strings"
+	"time"
 )
 
+const pollInterval = 250 * time.Millisecond
+
 type Options struct {
-	Image string
-	Port  int
+	Image          string
+	Port           int
+	DataStructures []string
+}
+
+type sources struct {
+	schemas *watched[schema]
+}
+
+type changes struct {
+	updated  []schemaKey
+	removed  []schemaKey
+	problems []error
+}
+
+func (s sources) refresh(f *feed) changes {
+	result := changes{}
+
+	changed, problems := s.schemas.poll()
+	result.problems = append(result.problems, problems...)
+	if changed {
+		next, duplicates := buildCatalog(s.schemas)
+		result.problems = append(result.problems, duplicates...)
+		result.updated, result.removed = next.changesSince(*f.schemas.Load())
+		f.schemas.Store(&next)
+	}
+
+	return result
+}
+
+func logProblems(problems []error) {
+	for _, problem := range problems {
+		slog.Warn("could not use a file or folder, Micro keeps what it had", "error", strings.ReplaceAll(problem.Error(), "\n", "; "))
+	}
+}
+
+func logChanges(c changes) {
+	logProblems(c.problems)
+	for _, key := range c.updated {
+		slog.Info("data structure updated", "schema", key.uri())
+	}
+	for _, key := range c.removed {
+		slog.Info("data structure removed", "schema", key.uri())
+	}
+}
+
+func loadSources(opts Options, f *feed) sources {
+	src := sources{schemas: newWatched(opts.DataStructures, parseDataStructure)}
+	initial := src.refresh(f)
+	logProblems(initial.problems)
+	slog.Info("watching data structures", "paths", opts.DataStructures, "count", len(*f.schemas.Load()))
+	return src
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -34,7 +86,25 @@ func Run(ctx context.Context, opts Options) error {
 		return fmt.Errorf("docker is needed to run Snowplow Micro: %w", err)
 	}
 
-	micro := container{image: opts.Image, port: opts.Port, owner: uuid.NewString()}
+	f := newFeed(newIgluCentral(igluCentralURL))
+	src := loadSources(opts, f)
+
+	server, err := serveFeed(ctx, f)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = server.close() }()
+
+	config, err := configArchive(server.url)
+	if err != nil {
+		return err
+	}
+
+	micro := container{
+		image: opts.Image,
+		port:  opts.Port,
+		owner: owner{feedHost: server.host, feedPort: server.port, session: f.session},
+	}
 	err = micro.ensureImage(ctx)
 	if err != nil {
 		return unlessStopped(ctx, err)
@@ -46,11 +116,11 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}()
 
-	err = micro.start(ctx)
+	err = micro.start(ctx, config)
 	if err != nil {
 		return unlessStopped(ctx, err)
 	}
-	return unlessStopped(ctx, supervise(ctx, micro))
+	return unlessStopped(ctx, supervise(ctx, micro, src, f, server))
 }
 
 func unlessStopped(ctx context.Context, err error) error {
@@ -62,7 +132,7 @@ func unlessStopped(ctx context.Context, err error) error {
 	}
 }
 
-func supervise(ctx context.Context, micro container) error {
+func supervise(ctx context.Context, micro container, src sources, f *feed, server feedServer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -79,6 +149,9 @@ func supervise(ctx context.Context, micro container) error {
 	ready := make(chan error, 1)
 	go func() { ready <- waitHealthy(ctx, fmt.Sprintf("http://127.0.0.1:%d/health", micro.port)) }()
 
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
 	for {
 		select {
 		case err := <-exited:
@@ -86,12 +159,16 @@ func supervise(ctx context.Context, micro container) error {
 				logs.replayQuiet()
 			}
 			return err
+		case err := <-server.failed:
+			return err
 		case err := <-ready:
 			ready = nil
 			if err == nil {
 				address := fmt.Sprintf("http://localhost:%d", micro.port)
 				slog.Info("Micro is ready", "collector", address, "ui", address+"/micro/ui")
 			}
+		case <-ticker.C:
+			logChanges(src.refresh(f))
 		}
 	}
 }

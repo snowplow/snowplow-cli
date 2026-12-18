@@ -1,0 +1,210 @@
+/*
+Copyright (c) 2013-present Snowplow Analytics Ltd.
+All rights reserved.
+This software is made available by Snowplow Analytics, Ltd.,
+under the terms of the Snowplow Limited Use License Agreement, Version 1.0
+located at https://docs.snowplow.io/limited-use-license-1.0
+BY INSTALLING, DOWNLOADING, ACCESSING, USING OR DISTRIBUTING ANY PORTION
+OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
+*/
+
+package micro
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const igluCentralURL = "https://iglucentral.com"
+
+type feed struct {
+	schemas atomic.Pointer[catalog]
+	central *igluCentral
+	session string
+}
+
+func newFeed(central *igluCentral) *feed {
+	f := &feed{central: central, session: uuid.NewString()}
+	f.schemas.Store(&catalog{})
+	return f
+}
+
+func (f *feed) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /schemas/{vendor}/{name}/{format}/{version}", f.serveSchema)
+	mux.HandleFunc("GET /alive", f.serveAlive)
+	return mux
+}
+
+func (f *feed) exposed() http.Handler {
+	return http.StripPrefix("/"+f.session, f.handler())
+}
+
+func (f *feed) serveSchema(w http.ResponseWriter, r *http.Request) {
+	key := schemaKey{
+		vendor:  r.PathValue("vendor"),
+		name:    r.PathValue("name"),
+		format:  r.PathValue("format"),
+		version: r.PathValue("version"),
+	}
+
+	body, local := (*f.schemas.Load())[key]
+	if local {
+		writeJSON(w, body)
+		return
+	}
+
+	body, found, err := f.central.lookup(r.Context(), key)
+	switch {
+	case err != nil:
+		slog.Warn("could not look up a schema in Iglu Central", "schema", key.uri(), "error", err)
+		http.Error(w, err.Error(), http.StatusBadGateway)
+	case !found:
+		slog.Debug("schema not found", "schema", key.uri())
+		http.NotFound(w, r)
+	default:
+		writeJSON(w, body)
+	}
+}
+
+func (f *feed) serveAlive(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeJSON(w http.ResponseWriter, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+}
+
+type centralEntry struct {
+	body  []byte
+	found bool
+}
+
+type igluCentral struct {
+	baseURL string
+	client  *http.Client
+	mu      sync.Mutex
+	cache   map[schemaKey]centralEntry
+}
+
+func newIgluCentral(baseURL string) *igluCentral {
+	return &igluCentral{
+		baseURL: baseURL,
+		client:  &http.Client{Timeout: 10 * time.Second},
+		cache:   map[schemaKey]centralEntry{},
+	}
+}
+
+func (c *igluCentral) lookup(ctx context.Context, key schemaKey) ([]byte, bool, error) {
+	c.mu.Lock()
+	entry, cached := c.cache[key]
+	c.mu.Unlock()
+	if cached {
+		return entry.body, entry.found, nil
+	}
+
+	entry, err := c.fetch(ctx, key)
+	if err != nil {
+		return nil, false, err
+	}
+
+	c.mu.Lock()
+	c.cache[key] = entry
+	c.mu.Unlock()
+	return entry.body, entry.found, nil
+}
+
+func (c *igluCentral) fetch(ctx context.Context, key schemaKey) (centralEntry, error) {
+	location := fmt.Sprintf("%s/schemas/%s/%s/%s/%s", c.baseURL,
+		url.PathEscape(key.vendor), url.PathEscape(key.name), url.PathEscape(key.format), url.PathEscape(key.version))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil)
+	if err != nil {
+		return centralEntry{}, err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return centralEntry{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return centralEntry{}, err
+		}
+		return centralEntry{body: body, found: true}, nil
+	case http.StatusNotFound, http.StatusForbidden:
+		return centralEntry{}, nil
+	default:
+		return centralEntry{}, fmt.Errorf("unexpected status %s", resp.Status)
+	}
+}
+
+type feedServer struct {
+	url    string
+	host   string
+	port   string
+	failed <-chan error
+	close  func() error
+}
+
+func serveFeed(ctx context.Context, f *feed) (feedServer, error) {
+	listener, err := listenForContainers(ctx)
+	if err != nil {
+		return feedServer{}, err
+	}
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		return feedServer{}, err
+	}
+
+	server := &http.Server{Handler: f.exposed(), ReadHeaderTimeout: 10 * time.Second}
+	failed := make(chan error, 1)
+	go func() {
+		err := server.Serve(listener)
+		if !errors.Is(err, http.ErrServerClosed) {
+			failed <- err
+		}
+	}()
+
+	return feedServer{
+		url:    "http://" + net.JoinHostPort(hostAlias, port) + "/" + f.session,
+		host:   host,
+		port:   port,
+		failed: failed,
+		close:  server.Close,
+	}, nil
+}
+
+func isSingleAddress(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && !ip.IsUnspecified()
+}
+
+func listenForContainers(ctx context.Context) (net.Listener, error) {
+	config := net.ListenConfig{}
+	if runtime.GOOS == "linux" {
+		gateway, err := docker(ctx, nil, "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}")
+		if err == nil && isSingleAddress(gateway) {
+			listener, err := config.Listen(ctx, "tcp", net.JoinHostPort(gateway, "0"))
+			if err == nil {
+				return listener, nil
+			}
+		}
+	}
+	return config.Listen(ctx, "tcp", "127.0.0.1:0")
+}
