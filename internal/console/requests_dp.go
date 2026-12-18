@@ -494,6 +494,33 @@ func DeleteEventSpec(cnx context.Context, client *ApiClient, id string) error {
 	return nil
 }
 
+type eventSpecEnrichPayload struct {
+	EventSpecs []json.RawMessage `json:"eventSpecs"`
+}
+
+func GetEventSpecEnrichPayload(cnx context.Context, client *ApiClient) ([]json.RawMessage, error) {
+	resp, err := DoConsoleRequest("GET", client.BaseUrl+"/event-specs/v1/deployments/enrich-payload", client, cnx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer closeBody(cnx, resp.Body)
+	rbody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("not expected response code %d", resp.StatusCode)
+	}
+
+	var payload eventSpecEnrichPayload
+	err = json.Unmarshal(rbody, &payload)
+	if err != nil {
+		return nil, err
+	}
+
+	return payload.EventSpecs, nil
+}
+
 type EventSpecVersionRef struct {
 	Id      string `json:"id"`
 	Version int    `json:"version"`

@@ -11,6 +11,9 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package micro
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -232,5 +235,107 @@ func TestToConstraint_RejectsRulesMicroCannotCompile(t *testing.T) {
 	}
 	if _, changed := rules["additionalProperties"]; changed {
 		t.Fatal("the rules read from the file were changed")
+	}
+}
+
+func published(t *testing.T, specs ...string) []publishedSpec {
+	t.Helper()
+	client := consoleStub(t, "/event-specs/v1/deployments/enrich-payload", http.StatusOK, `{"eventSpecs":[`+strings.Join(specs, ",")+`]}`)
+	got, err := publishedEventSpecs(t.Context(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func versionsOf(t *testing.T, merged []any) []string {
+	t.Helper()
+	var versions []string
+	for _, spec := range merged {
+		body, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed struct {
+			ID      string `json:"id"`
+			Version *int   `json:"version"`
+		}
+		err = json.Unmarshal(body, &parsed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if parsed.Version == nil {
+			versions = append(versions, parsed.ID+"@none")
+			continue
+		}
+		versions = append(versions, fmt.Sprintf("%s@%d", parsed.ID, *parsed.Version))
+	}
+	return versions
+}
+
+func TestPublishedEventSpecs_KeepsThePayloadAsIs(t *testing.T) {
+	spec := `{"id":"a","version":2,"name":"Click","schemaKey":"iglu:com.acme/click/jsonschema/1-0-0","entities":[],"sendInvalidToBad":true}`
+
+	got := published(t, spec, `{"id":"b","name":"No version"}`)
+
+	if len(got) != 2 || got[0].ID != "a" || got[0].Version == nil || *got[0].Version != 2 || got[1].ID != "b" || got[1].Version != nil {
+		t.Fatalf("got %+v", got)
+	}
+	if string(got[0].raw) != spec {
+		t.Fatalf("the spec was changed on the way: %s", got[0].raw)
+	}
+}
+
+func TestPublishedEventSpecs_FailsWhenConsoleDoes(t *testing.T) {
+	client := consoleStub(t, "/event-specs/v1/deployments/enrich-payload", http.StatusNotFound, `{"message":"no such endpoint"}`)
+
+	got, err := publishedEventSpecs(t.Context(), client)
+	if err == nil || got != nil {
+		t.Fatalf("got=%v err=%v", got, err)
+	}
+}
+
+func TestMergeEventSpecs(t *testing.T) {
+	inConsole := published(t,
+		`{"id":"edited","version":1}`, `{"id":"edited","version":3}`, `{"id":"edited","version":2}`, `{"id":"edited","version":4}`, `{"id":"edited"}`,
+		`{"id":"unversioned","version":1}`, `{"id":"unversioned","version":5}`, `{"id":"unversioned","version":3}`,
+		`{"id":"unversioned-first-version","version":0}`,
+		`{"id":"console-only","version":7}`, `{"id":"console-only"}`,
+		`{"id":"disk-only-in-console-without-version"}`,
+	)
+	onDisk := []eventSpec{
+		{ID: "edited", Version: new(3)},
+		{ID: "unversioned"},
+		{ID: "unversioned-first-version"},
+		{ID: "disk-only"},
+		{ID: "disk-only-in-console-without-version"},
+	}
+
+	got := versionsOf(t, mergeEventSpecs(onDisk, inConsole))
+
+	want := []string{
+		"edited@3", "unversioned@6", "unversioned-first-version@1", "disk-only@none", "disk-only-in-console-without-version@none",
+		"edited@1", "edited@2",
+		"unversioned@1", "unversioned@5", "unversioned@3",
+		"unversioned-first-version@0",
+		"console-only@7", "console-only@none",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatal(diff)
+	}
+	if onDisk[1].Version != nil {
+		t.Fatal("the spec loaded from disk was changed")
+	}
+}
+
+func TestMergeEventSpecs_WithoutConsole(t *testing.T) {
+	got := mergeEventSpecs([]eventSpec{{ID: "a", Version: new(1)}, {ID: "b"}}, nil)
+	if diff := cmp.Diff([]string{"a@1", "b@none"}, versionsOf(t, got)); diff != "" {
+		t.Fatal(diff)
+	}
+
+	empty := mergeEventSpecs(nil, nil)
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("want an empty list, got %#v", empty)
 	}
 }

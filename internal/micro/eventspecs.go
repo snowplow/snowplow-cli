@@ -12,6 +12,7 @@ package micro
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/santhosh-tekuri/jsonschema/v5"
+	"github.com/snowplow/snowplow-cli/internal/console"
 	"github.com/snowplow/snowplow-cli/internal/model"
 	"github.com/snowplow/snowplow-cli/internal/util"
 	"github.com/snowplow/snowplow-cli/internal/validation"
@@ -45,7 +47,60 @@ type eventSpecEntity struct {
 }
 
 type eventSpecsAsset struct {
-	EventSpecs []eventSpec `json:"eventSpecs"`
+	EventSpecs []any `json:"eventSpecs"`
+}
+
+type publishedSpec struct {
+	ID      string `json:"id"`
+	Version *int   `json:"version"`
+	raw     json.RawMessage
+}
+
+func publishedEventSpecs(ctx context.Context, client *console.ApiClient) ([]publishedSpec, error) {
+	payload, err := console.GetEventSpecEnrichPayload(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+
+	specs := make([]publishedSpec, 0, len(payload))
+	for _, raw := range payload {
+		spec := publishedSpec{raw: raw}
+		err = json.Unmarshal(raw, &spec)
+		if err != nil {
+			return nil, err
+		}
+		specs = append(specs, spec)
+	}
+	return specs, nil
+}
+
+func mergeEventSpecs(local []eventSpec, published []publishedSpec) []any {
+	newestPublished := map[string]int{}
+	for _, spec := range published {
+		newest, known := newestPublished[spec.ID]
+		if spec.Version != nil && (!known || *spec.Version > newest) {
+			newestPublished[spec.ID] = *spec.Version
+		}
+	}
+
+	merged := []any{}
+	onDisk := map[string]*int{}
+	for _, spec := range local {
+		newest, known := newestPublished[spec.ID]
+		if spec.Version == nil && known {
+			spec.Version = new(newest + 1)
+		}
+		onDisk[spec.ID] = spec.Version
+		merged = append(merged, spec)
+	}
+	for _, spec := range published {
+		diskVersion, found := onDisk[spec.ID]
+		if found && (spec.Version == nil || diskVersion == nil || *spec.Version >= *diskVersion) {
+			continue
+		}
+		merged = append(merged, spec.raw)
+	}
+	return merged
 }
 
 func parseDataProduct(file string) ([]eventSpec, bool, error) {
