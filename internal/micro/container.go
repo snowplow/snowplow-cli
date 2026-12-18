@@ -75,6 +75,7 @@ func (c container) createArgs() []string {
 		"--publish", fmt.Sprintf("127.0.0.1:%d:%d", c.port, containerPort),
 		c.image,
 		"--iglu", "/" + igluConfigPath,
+		"--config", "/" + microConfigPath,
 		"--output-json",
 	}
 }
