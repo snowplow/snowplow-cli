@@ -11,21 +11,26 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package micro
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"time"
 )
 
 const (
-	DefaultImage   = "snowplow/snowplow-micro:4.7.1"
-	containerPort  = 9090
-	ownerLabel     = "snowplow-cli.owner"
+	DefaultImage  = "snowplow/snowplow-micro:4.7.1"
+	containerPort = 9090
+	hostAlias     = "host.docker.internal"
+	ownerLabel    = "snowplow-cli.owner"
+
 	cleanupTimeout = 20 * time.Second
 )
 
@@ -33,10 +38,28 @@ var errMicroStopped = errors.New("micro stopped unexpectedly")
 
 var withoutProxy = &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second}
 
+type owner struct {
+	feedHost string
+	feedPort string
+	session  string
+}
+
+func (o owner) label() string {
+	return o.feedPort + "/" + o.session
+}
+
+func (o owner) probeOf(label string) (string, bool) {
+	feedPort, session, found := strings.Cut(label, "/")
+	if !found {
+		return "", false
+	}
+	return "http://" + net.JoinHostPort(o.feedHost, feedPort) + "/" + url.PathEscape(session) + "/alive", true
+}
+
 type container struct {
 	image string
 	port  int
-	owner string
+	owner owner
 }
 
 func (c container) name() string {
@@ -47,20 +70,31 @@ func (c container) createArgs() []string {
 	return []string{
 		"create", "--rm",
 		"--name", c.name(),
-		"--label", ownerLabel + "=" + c.owner,
+		"--label", ownerLabel + "=" + c.owner.label(),
+		"--add-host", hostAlias + ":host-gateway",
 		"--publish", fmt.Sprintf("127.0.0.1:%d:%d", c.port, containerPort),
 		c.image,
+		"--iglu", "/" + igluConfigPath,
 		"--output-json",
 	}
 }
 
-func (c container) start(ctx context.Context) error {
-	_, err := docker(ctx, c.createArgs()...)
-	if err != nil {
-		return err
+func (c container) start(ctx context.Context, config []byte) error {
+	found, exists := c.leftover(ctx)
+	if exists {
+		err := c.clear(ctx, found)
+		if err != nil {
+			return err
+		}
 	}
 
-	_, err = docker(ctx, "start", c.name())
+	_, err := docker(ctx, nil, c.createArgs()...)
+	if err == nil {
+		_, err = docker(ctx, bytes.NewReader(config), "cp", "-", c.name()+":/")
+	}
+	if err == nil {
+		_, err = docker(ctx, nil, "start", c.name())
+	}
 	return err
 }
 
@@ -78,15 +112,52 @@ func (c container) follow(ctx context.Context, stdout io.Writer, stderr io.Write
 	return errMicroStopped
 }
 
+type leftover struct {
+	id    string
+	label string
+}
+
+func parseLeftover(inspected string) leftover {
+	id, label, _ := strings.Cut(inspected, " ")
+	return leftover{id: id, label: label}
+}
+
+func (c container) leftover(ctx context.Context) (leftover, bool) {
+	inspected, err := docker(ctx, nil, "container", "inspect", "--format", `{{.Id}} {{index .Config.Labels "`+ownerLabel+`"}}`, c.name())
+	if err != nil {
+		return leftover{}, false
+	}
+	return parseLeftover(inspected), true
+}
+
+func (c container) clear(ctx context.Context, found leftover) error {
+	probe, ours := c.owner.probeOf(found.label)
+	if !ours {
+		return fmt.Errorf("a container named %s exists and was not started by events receive, remove it or use another port", c.name())
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+	if responds(ctx, probe, http.StatusNoContent) {
+		return fmt.Errorf("another events receive is already running on port %d", c.port)
+	}
+	slog.Debug("removing the Micro container left by an earlier run", "container", c.name())
+	return forceRemove(ctx, found.id)
+}
+
 func (c container) remove(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 
-	id, err := docker(ctx, "ps", "--all", "--quiet", "--filter", "label="+ownerLabel+"="+c.owner)
+	id, err := docker(ctx, nil, "ps", "--all", "--quiet", "--filter", "label="+ownerLabel+"="+c.owner.label())
 	if err != nil || id == "" {
 		return err
 	}
-	out, err := docker(ctx, "rm", "--force", id)
+	return forceRemove(ctx, id)
+}
+
+func forceRemove(ctx context.Context, target string) error {
+	out, err := docker(ctx, nil, "rm", "--force", target)
 	if err != nil && !isAlreadyGone(out) {
 		return err
 	}
@@ -98,18 +169,19 @@ func isAlreadyGone(dockerOutput string) bool {
 }
 
 func (c container) ensureImage(ctx context.Context) error {
-	_, err := docker(ctx, "image", "inspect", c.image)
+	_, err := docker(ctx, nil, "image", "inspect", c.image)
 	if err == nil {
 		return nil
 	}
 
 	slog.Info("pulling the Micro image, the first run can take a few minutes", "image", c.image)
-	_, err = docker(ctx, "pull", c.image)
+	_, err = docker(ctx, nil, "pull", c.image)
 	return err
 }
 
-func docker(ctx context.Context, args ...string) (string, error) {
+func docker(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stdin = stdin
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {
@@ -123,7 +195,7 @@ func waitHealthy(ctx context.Context, address string) error {
 	defer ticker.Stop()
 
 	for {
-		if healthy(ctx, address) {
+		if responds(ctx, address, http.StatusOK) {
 			return nil
 		}
 		select {
@@ -134,7 +206,7 @@ func waitHealthy(ctx context.Context, address string) error {
 	}
 }
 
-func healthy(ctx context.Context, address string) bool {
+func responds(ctx context.Context, address string, status int) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return false
@@ -144,5 +216,5 @@ func healthy(ctx context.Context, address string) bool {
 		return false
 	}
 	_ = resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	return resp.StatusCode == status
 }
