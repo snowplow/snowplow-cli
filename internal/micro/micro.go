@@ -20,6 +20,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/snowplow/snowplow-cli/internal/console"
 )
 
 const pollInterval = 250 * time.Millisecond
@@ -29,6 +31,7 @@ type Options struct {
 	Port           int
 	DataStructures []string
 	DataProducts   []string
+	Console        *console.ApiClient
 }
 
 type sources struct {
@@ -101,11 +104,15 @@ func logChanges(c changes) {
 	}
 }
 
-func loadSources(opts Options, f *feed) (sources, error) {
+func loadSources(ctx context.Context, opts Options, f *feed) (sources, error) {
 	src := sources{
 		schemas:    newWatched(opts.DataStructures, parseDataStructure),
 		eventSpecs: newWatched(opts.DataProducts, parseDataProduct),
 	}
+	if opts.Console != nil {
+		f.published = loadPublished(ctx, opts.Console)
+	}
+
 	initial, err := src.refresh(f)
 	if err != nil {
 		return src, err
@@ -115,6 +122,16 @@ func loadSources(opts Options, f *feed) (sources, error) {
 	specs, _ := collectEventSpecs(src.eventSpecs)
 	slog.Info("watching tracking plans", "paths", opts.DataProducts, "event_specifications", len(specs))
 	return src, nil
+}
+
+func loadPublished(ctx context.Context, client *console.ApiClient) catalog {
+	published, err := publishedCatalog(ctx, client)
+	if err != nil {
+		slog.Warn("could not load data structures from Console, schemas that are not on disk come from Iglu Central only", "error", err)
+		return nil
+	}
+	slog.Info("using data structures from Console for schemas that are not on disk", "versions", len(published))
+	return published
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -127,7 +144,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	f := newFeed(newIgluCentral(igluCentralURL))
-	src, err := loadSources(opts, f)
+	src, err := loadSources(ctx, opts, f)
 	if err != nil {
 		return err
 	}
