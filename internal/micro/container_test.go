@@ -119,6 +119,7 @@ func TestContainerCreateArgs(t *testing.T) {
 		"--publish", "127.0.0.1:9191:9090",
 		"snowplow/snowplow-micro:1.2.3",
 		"--iglu", "/config/iglu.json",
+		"--config", "/config/micro.conf",
 		"--output-json",
 	}
 	if diff := cmp.Diff(want, args); diff != "" {

@@ -20,18 +20,51 @@ import (
 const eventFields = `"event_id":"e1","app_id":"web","event_vendor":"com.acme","event_name":"click","event_format":"jsonschema","event_version":"1-0-0"`
 
 func TestDescribeEvent(t *testing.T) {
-	got, ok := describeEvent(`{` + eventFields + `}`)
-	if !ok {
-		t.Fatal("the event was not reported")
-	}
+	base := []any{"schema", "iglu:com.acme/click/jsonschema/1-0-0", "app_id", "web"}
+	with := func(extra ...any) []any { return append(append([]any{}, base...), extra...) }
 
-	want := eventReport{
-		level:   slog.LevelInfo,
-		message: "event received",
-		attrs:   []any{"schema", "iglu:com.acme/click/jsonschema/1-0-0", "app_id", "web"},
+	cases := map[string]struct {
+		line string
+		want eventReport
+	}{
+		"event without event specifications": {
+			line: `{` + eventFields + `}`,
+			want: eventReport{level: slog.LevelInfo, message: "event received", attrs: base},
+		},
+		"event matching event specifications": {
+			line: `{` + eventFields + `,"contexts_com_snowplowanalytics_snowplow_event_specification_1":[{"id":"1","name":"Click buy","version":2},{"id":"2"}]}`,
+			want: eventReport{level: slog.LevelInfo, message: "event received", attrs: with("event_specifications", list{"Click buy", "2"})},
+		},
+		"event that passes the check of its event specification": {
+			line: `{` + eventFields + `,"contexts_com_snowplowanalytics_snowplow_event_specification_validation_1":[{"isValid":true}]}`,
+			want: eventReport{level: slog.LevelInfo, message: "event received", attrs: base},
+		},
+		"event that fails the check of its event specification": {
+			line: `{` + eventFields + `,"contexts_com_snowplowanalytics_snowplow_event_specification_1":[{"id":"1"}],` +
+				`"contexts_com_snowplowanalytics_snowplow_event_specification_validation_1":[{"isValid":true,"errors":[{"message":"ignored"}]},{"isValid":false,"errors":[{"message":"$.label: wrong"},{"message":"too few entities"}]}]}`,
+			want: eventReport{
+				level:   slog.LevelWarn,
+				message: "event does not match its event specification",
+				attrs:   with("event_specifications", list{"1"}, "errors", list{"$.label: wrong", "too few entities"}),
+			},
+		},
 	}
-	if diff := cmp.Diff(want, got, cmp.AllowUnexported(eventReport{})); diff != "" {
-		t.Fatal(diff)
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, ok := describeEvent(c.line)
+			if !ok {
+				t.Fatal("the event was not reported")
+			}
+			if diff := cmp.Diff(c.want, got, cmp.AllowUnexported(eventReport{})); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+func TestList_PrintsCommaSeparated(t *testing.T) {
+	if got := (list{"Click buy", "View"}).String(); got != "Click buy, View" {
+		t.Fatalf("got %q", got)
 	}
 }
 

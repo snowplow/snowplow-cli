@@ -11,7 +11,9 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package micro
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,19 +28,22 @@ type Options struct {
 	Image          string
 	Port           int
 	DataStructures []string
+	DataProducts   []string
 }
 
 type sources struct {
-	schemas *watched[schema]
+	schemas    *watched[schema]
+	eventSpecs *watched[[]eventSpec]
 }
 
 type changes struct {
-	updated  []schemaKey
-	removed  []schemaKey
-	problems []error
+	updated    []schemaKey
+	removed    []schemaKey
+	eventSpecs *int
+	problems   []error
 }
 
-func (s sources) refresh(f *feed) changes {
+func (s sources) refresh(f *feed) (changes, error) {
 	result := changes{}
 
 	changed, problems := s.schemas.poll()
@@ -50,7 +55,31 @@ func (s sources) refresh(f *feed) changes {
 		f.schemas.Store(&next)
 	}
 
-	return result
+	changed, problems = s.eventSpecs.poll()
+	result.problems = append(result.problems, problems...)
+	if changed {
+		specs, duplicates := collectEventSpecs(s.eventSpecs)
+		result.problems = append(result.problems, duplicates...)
+		count, err := s.publishEventSpecs(f, specs)
+		if err != nil {
+			return result, err
+		}
+		result.eventSpecs = count
+	}
+
+	return result, nil
+}
+
+func (s sources) publishEventSpecs(f *feed, specs []eventSpec) (*int, error) {
+	body, err := json.Marshal(eventSpecsAsset{EventSpecs: specs})
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(body, f.eventSpecs.Load().body) {
+		return nil, nil
+	}
+	f.eventSpecs.Store(newAsset(body))
+	return new(len(specs)), nil
 }
 
 func logProblems(problems []error) {
@@ -67,14 +96,25 @@ func logChanges(c changes) {
 	for _, key := range c.removed {
 		slog.Info("data structure removed", "schema", key.uri())
 	}
+	if c.eventSpecs != nil {
+		slog.Info("event specifications updated", "count", *c.eventSpecs)
+	}
 }
 
-func loadSources(opts Options, f *feed) sources {
-	src := sources{schemas: newWatched(opts.DataStructures, parseDataStructure)}
-	initial := src.refresh(f)
+func loadSources(opts Options, f *feed) (sources, error) {
+	src := sources{
+		schemas:    newWatched(opts.DataStructures, parseDataStructure),
+		eventSpecs: newWatched(opts.DataProducts, parseDataProduct),
+	}
+	initial, err := src.refresh(f)
+	if err != nil {
+		return src, err
+	}
 	logProblems(initial.problems)
 	slog.Info("watching data structures", "paths", opts.DataStructures, "count", len(*f.schemas.Load()))
-	return src
+	specs, _ := collectEventSpecs(src.eventSpecs)
+	slog.Info("watching tracking plans", "paths", opts.DataProducts, "event_specifications", len(specs))
+	return src, nil
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -87,7 +127,10 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	f := newFeed(newIgluCentral(igluCentralURL))
-	src := loadSources(opts, f)
+	src, err := loadSources(opts, f)
+	if err != nil {
+		return err
+	}
 
 	server, err := serveFeed(ctx, f)
 	if err != nil {
@@ -158,7 +201,7 @@ func supervise(ctx context.Context, micro container, src sources, f *feed, serve
 			if errors.Is(err, errMicroStopped) {
 				logs.replayQuiet()
 			}
-			return err
+			return describeExit(err, f.reached.Load(), server.url)
 		case err := <-server.failed:
 			return err
 		case err := <-ready:
@@ -168,7 +211,18 @@ func supervise(ctx context.Context, micro container, src sources, f *feed, serve
 				slog.Info("Micro is ready", "collector", address, "ui", address+"/micro/ui")
 			}
 		case <-ticker.C:
-			logChanges(src.refresh(f))
+			changed, err := src.refresh(f)
+			if err != nil {
+				return err
+			}
+			logChanges(changed)
 		}
 	}
+}
+
+func describeExit(err error, reached bool, feedURL string) error {
+	if reached || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("%w (Micro did not reach this CLI at %s before it stopped)", err, feedURL)
 }
