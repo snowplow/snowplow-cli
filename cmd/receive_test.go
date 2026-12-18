@@ -26,3 +26,15 @@ func Test_EventsReceive_ReadsFlagsFromConfigAndRunsSignedOut(t *testing.T) {
 		t.Fatalf("the port from the environment was not used: %v", err)
 	}
 }
+
+func Test_EventsReceive_FailsOnConfigItCannotApply(t *testing.T) {
+	isolateCommandInTest(t, "events", "receive")
+	t.Setenv("SNOWPLOW_CONSOLE_PORT", "not-a-port")
+
+	RootCmd.SetArgs([]string{"events", "receive", "--silent"})
+	err := RootCmd.Execute()
+
+	if err == nil || !strings.Contains(err.Error(), "not-a-port") {
+		t.Fatalf("a port that cannot be applied was ignored: %v", err)
+	}
+}

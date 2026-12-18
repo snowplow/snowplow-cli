@@ -56,6 +56,10 @@ Requires Docker. Stop with Ctrl+C.`,
 		if err != nil {
 			return err
 		}
+		err = config.InitConsoleConfigForSetup(cmd)
+		if err != nil {
+			return err
+		}
 		errConsoleConfig = config.InitConsoleConfig(cmd)
 		return nil
 	},
