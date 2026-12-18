@@ -12,11 +12,14 @@ package micro
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/snowplow/snowplow-cli/internal/console"
 )
 
 const clickDataStructure = `apiVersion: v1
@@ -145,5 +148,50 @@ func TestChangesSince(t *testing.T) {
 	}
 	if diff := cmp.Diff([]schemaKey{key("gone_a"), key("gone_b")}, removed, cmp.AllowUnexported(schemaKey{})); diff != "" {
 		t.Fatal(diff)
+	}
+}
+
+func consoleStub(t *testing.T, path string, status int, body string) *console.ApiClient {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path {
+			t.Errorf("unexpected Console path %s", r.URL.Path)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	return &console.ApiClient{Http: server.Client(), Jwt: "token", BaseUrl: server.URL, OrgId: "org"}
+}
+
+func TestPublishedCatalog(t *testing.T) {
+	client := consoleStub(t, "/data-structures/v1/schemas/versions", http.StatusOK, `[
+		{"$schema":"s","self":{"vendor":"com.acme","name":"click","format":"jsonschema","version":"1-0-0"},"type":"object"},
+		{"$schema":"s","self":{"vendor":"com.acme","name":"click","format":"jsonschema","version":"1-0-1"},"type":"object","properties":{"label":{"type":"string"}}}
+	]`)
+
+	got, err := publishedCatalog(t.Context(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	old := schemaKey{vendor: "com.acme", name: "click", format: "jsonschema", version: "1-0-0"}
+	current := schemaKey{vendor: "com.acme", name: "click", format: "jsonschema", version: "1-0-1"}
+	if len(got) != 2 || !strings.Contains(string(got[current]), `"label"`) || strings.Contains(string(got[old]), `"label"`) {
+		t.Fatalf("catalog: %s", got)
+	}
+	var body map[string]any
+	err = json.Unmarshal(got[old], &body)
+	if err != nil || body["type"] != "object" {
+		t.Fatalf("body=%v err=%v", body, err)
+	}
+}
+
+func TestPublishedCatalog_FailsWhenConsoleDoes(t *testing.T) {
+	client := consoleStub(t, "/data-structures/v1/schemas/versions", http.StatusForbidden, `{"message":"no"}`)
+
+	got, err := publishedCatalog(t.Context(), client)
+	if err == nil || got != nil {
+		t.Fatalf("got=%v err=%v", got, err)
 	}
 }

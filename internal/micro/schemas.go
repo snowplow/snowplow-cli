@@ -12,12 +12,15 @@ package micro
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/snowplow/snowplow-cli/internal/console"
+	"github.com/snowplow/snowplow-cli/internal/model"
 	"github.com/snowplow/snowplow-cli/internal/util"
 	"github.com/snowplow/snowplow-cli/internal/validation"
 )
@@ -65,6 +68,28 @@ func parseDataStructure(file string) (schema, bool, error) {
 
 	key := schemaKey{vendor: data.Self.Vendor, name: data.Self.Name, format: data.Self.Format, version: data.Self.Version}
 	return schema{key: key, body: body}, true, nil
+}
+
+func publishedCatalog(ctx context.Context, client *console.ApiClient) (catalog, error) {
+	schemas, err := console.GetAllSchemaVersions(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+
+	result := catalog{}
+	for _, published := range schemas {
+		data, err := model.DataStructure{Data: published}.ParseData()
+		if err != nil {
+			return nil, err
+		}
+		body, err := json.Marshal(published)
+		if err != nil {
+			return nil, err
+		}
+		key := schemaKey{vendor: data.Self.Vendor, name: data.Self.Name, format: data.Self.Format, version: data.Self.Version}
+		result[key] = body
+	}
+	return result, nil
 }
 
 func buildCatalog(w *watched[schema]) (catalog, []error) {

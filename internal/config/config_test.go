@@ -11,6 +11,8 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -993,5 +995,15 @@ func Test_missingConfigError(t *testing.T) {
 	two := missingConfigError([]string{"org-id", "api-key"}).Error()
 	if !strings.HasPrefix(two, "config values not set: org-id, api-key\n") {
 		t.Errorf("unexpected error for two missing values: %s", two)
+	}
+}
+
+func Test_missingConfigError_CanBeToldApart(t *testing.T) {
+	var missing *MissingConfigError
+	if !errors.As(fmt.Errorf("wrapped: %w", missingConfigError([]string{"org-id"})), &missing) {
+		t.Fatal("a missing config error was not recognised")
+	}
+	if errors.As(errors.New("config value \"org-id\" not set"), &missing) {
+		t.Fatal("another error was taken for a missing config error")
 	}
 }
