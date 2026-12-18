@@ -66,14 +66,19 @@ func TestConfigArchive(t *testing.T) {
 	}
 	entries, order := readArchive(t, archive)
 
-	if diff := cmp.Diff([]string{"config/", "config/iglu.json"}, order); diff != "" {
+	wantOrder := []string{"config/", "config/enrichments/", "config/iglu.json", "config/micro.conf", "config/enrichments/event_spec.json"}
+	if diff := cmp.Diff(wantOrder, order); diff != "" {
 		t.Fatal(diff)
 	}
-	if diff := cmp.Diff(archived{Dir: true, Mode: 0755}, entries["config/"]); diff != "" {
-		t.Fatal(diff)
+	for _, dir := range []string{"config/", "config/enrichments/"} {
+		if diff := cmp.Diff(archived{Dir: true, Mode: 0755}, entries[dir]); diff != "" {
+			t.Fatalf("%s: %s", dir, diff)
+		}
 	}
-	if entries["config/iglu.json"].Dir || entries["config/iglu.json"].Mode != 0644 {
-		t.Fatalf("config/iglu.json: %+v", entries["config/iglu.json"])
+	for _, file := range []string{"config/iglu.json", "config/micro.conf", "config/enrichments/event_spec.json"} {
+		if entries[file].Dir || entries[file].Mode != 0644 {
+			t.Fatalf("%s: %+v", file, entries[file])
+		}
 	}
 
 	wantIglu := map[string]any{
@@ -90,5 +95,22 @@ func TestConfigArchive(t *testing.T) {
 	}
 	if diff := cmp.Diff(wantIglu, decode(t, entries["config/iglu.json"].Body)); diff != "" {
 		t.Fatal(diff)
+	}
+
+	wantEventSpec := map[string]any{
+		"schema": "iglu:com.snowplowanalytics.snowplow.enrichments/event_spec_enrichment_config/jsonschema/1-0-0",
+		"data": map[string]any{
+			"name":       "event_spec_enrichment_config",
+			"vendor":     "com.snowplowanalytics.snowplow.enrichments",
+			"enabled":    true,
+			"parameters": map[string]any{"uri": "http://host.docker.internal:4000", "database": "event-specs.json"},
+		},
+	}
+	if diff := cmp.Diff(wantEventSpec, decode(t, entries["config/enrichments/event_spec.json"].Body)); diff != "" {
+		t.Fatal(diff)
+	}
+
+	if entries["config/micro.conf"].Body != "enrich {\n  assetsUpdatePeriod = \"1 second\"\n}\n" {
+		t.Fatalf("micro.conf: %q", entries["config/micro.conf"].Body)
 	}
 }

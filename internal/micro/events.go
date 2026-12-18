@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 )
 
 type receivedEvent struct {
@@ -23,7 +24,34 @@ type receivedEvent struct {
 	Name     string            `json:"event_name"`
 	Format   string            `json:"event_format"`
 	Version  string            `json:"event_version"`
+	Specs    []matchedSpec     `json:"contexts_com_snowplowanalytics_snowplow_event_specification_1"`
+	Checks   []specCheck       `json:"contexts_com_snowplowanalytics_snowplow_event_specification_validation_1"`
 	Failures []json.RawMessage `json:"contexts_com_snowplowanalytics_snowplow_failure_1"`
+}
+
+type matchedSpec struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (s matchedSpec) label() string {
+	if s.Name != "" {
+		return s.Name
+	}
+	return s.ID
+}
+
+type specCheck struct {
+	IsValid bool `json:"isValid"`
+	Errors  []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+}
+
+type list []string
+
+func (l list) String() string {
+	return strings.Join(l, ", ")
 }
 
 type eventReport struct {
@@ -43,5 +71,27 @@ func describeEvent(line string) (eventReport, bool) {
 		"schema", fmt.Sprintf("iglu:%s/%s/%s/%s", event.Vendor, event.Name, event.Format, event.Version),
 		"app_id", event.AppID,
 	}
+	var specs list
+	for _, spec := range event.Specs {
+		specs = append(specs, spec.label())
+	}
+	if len(specs) > 0 {
+		attrs = append(attrs, "event_specifications", specs)
+	}
+
+	var mismatches list
+	for _, check := range event.Checks {
+		if check.IsValid {
+			continue
+		}
+		for _, e := range check.Errors {
+			mismatches = append(mismatches, e.Message)
+		}
+	}
+	if len(mismatches) > 0 {
+		attrs = append(attrs, "errors", mismatches)
+		return eventReport{level: slog.LevelWarn, message: "event does not match its event specification", attrs: attrs}, true
+	}
+
 	return eventReport{level: slog.LevelInfo, message: "event received", attrs: attrs}, true
 }

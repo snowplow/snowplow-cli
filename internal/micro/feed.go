@@ -11,7 +11,10 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package micro
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -29,21 +32,35 @@ import (
 
 const igluCentralURL = "https://iglucentral.com"
 
+type asset struct {
+	body []byte
+	etag string
+}
+
+func newAsset(body []byte) *asset {
+	sum := sha256.Sum256(body)
+	return &asset{body: body, etag: `"` + hex.EncodeToString(sum[:]) + `"`}
+}
+
 type feed struct {
-	schemas atomic.Pointer[catalog]
-	central *igluCentral
-	session string
+	schemas    atomic.Pointer[catalog]
+	eventSpecs atomic.Pointer[asset]
+	reached    atomic.Bool
+	central    *igluCentral
+	session    string
 }
 
 func newFeed(central *igluCentral) *feed {
 	f := &feed{central: central, session: uuid.NewString()}
 	f.schemas.Store(&catalog{})
+	f.eventSpecs.Store(newAsset([]byte(`{"eventSpecs":[]}`)))
 	return f
 }
 
 func (f *feed) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /schemas/{vendor}/{name}/{format}/{version}", f.serveSchema)
+	mux.HandleFunc("GET /"+eventSpecsFile, f.serveEventSpecs)
 	mux.HandleFunc("GET /alive", f.serveAlive)
 	return mux
 }
@@ -53,6 +70,7 @@ func (f *feed) exposed() http.Handler {
 }
 
 func (f *feed) serveSchema(w http.ResponseWriter, r *http.Request) {
+	f.reached.Store(true)
 	key := schemaKey{
 		vendor:  r.PathValue("vendor"),
 		name:    r.PathValue("name"),
@@ -77,6 +95,14 @@ func (f *feed) serveSchema(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, body)
 	}
+}
+
+func (f *feed) serveEventSpecs(w http.ResponseWriter, r *http.Request) {
+	f.reached.Store(true)
+	current := f.eventSpecs.Load()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("ETag", current.etag)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(current.body))
 }
 
 func (f *feed) serveAlive(w http.ResponseWriter, _ *http.Request) {
