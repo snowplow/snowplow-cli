@@ -29,6 +29,8 @@ const (
 	pollInterval   = 250 * time.Millisecond
 )
 
+var consoleLoadTimeout = ConsoleTimeout
+
 type Options struct {
 	Image          string
 	Port           int
@@ -109,6 +111,8 @@ func logChanges(c changes) {
 }
 
 func loadPublishedEventSpecs(ctx context.Context, client *console.ApiClient) []publishedSpec {
+	ctx, cancel := context.WithTimeout(ctx, consoleLoadTimeout)
+	defer cancel()
 	published, err := publishedEventSpecs(ctx, client)
 	if err != nil {
 		slog.Warn("could not load event specifications from Console, only the ones on disk are used", "error", err)
@@ -124,10 +128,8 @@ func loadSources(ctx context.Context, opts Options, f *feed) (sources, error) {
 		eventSpecs: newWatched(opts.DataProducts, parseDataProduct),
 	}
 	if opts.Console != nil {
-		loading, cancel := context.WithTimeout(ctx, ConsoleTimeout)
-		defer cancel()
-		f.published = loadPublished(loading, opts.Console)
-		src.published = loadPublishedEventSpecs(loading, opts.Console)
+		f.published = loadPublished(ctx, opts.Console)
+		src.published = loadPublishedEventSpecs(ctx, opts.Console)
 	}
 
 	initial, err := src.refresh(f)
@@ -146,6 +148,8 @@ func loadSources(ctx context.Context, opts Options, f *feed) (sources, error) {
 }
 
 func loadPublished(ctx context.Context, client *console.ApiClient) catalog {
+	ctx, cancel := context.WithTimeout(ctx, consoleLoadTimeout)
+	defer cancel()
 	published, err := publishedCatalog(ctx, client)
 	if err != nil {
 		slog.Warn("could not load data structures from Console, schemas that are not on disk come from Iglu Central only", "error", err)
