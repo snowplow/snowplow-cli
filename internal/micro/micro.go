@@ -24,7 +24,10 @@ import (
 	"github.com/snowplow/snowplow-cli/internal/console"
 )
 
-const pollInterval = 250 * time.Millisecond
+const (
+	ConsoleTimeout = 30 * time.Second
+	pollInterval   = 250 * time.Millisecond
+)
 
 type Options struct {
 	Image          string
@@ -110,7 +113,9 @@ func loadSources(ctx context.Context, opts Options, f *feed) (sources, error) {
 		eventSpecs: newWatched(opts.DataProducts, parseDataProduct),
 	}
 	if opts.Console != nil {
-		f.published = loadPublished(ctx, opts.Console)
+		loading, cancel := context.WithTimeout(ctx, ConsoleTimeout)
+		defer cancel()
+		f.published = loadPublished(loading, opts.Console)
 	}
 
 	initial, err := src.refresh(f)

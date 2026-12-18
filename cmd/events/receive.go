@@ -20,10 +20,13 @@ import (
 
 	"github.com/snowplow/snowplow-cli/internal/config"
 	"github.com/snowplow/snowplow-cli/internal/console"
+	snplog "github.com/snowplow/snowplow-cli/internal/logging"
 	"github.com/snowplow/snowplow-cli/internal/micro"
 	"github.com/snowplow/snowplow-cli/internal/util"
 	"github.com/spf13/cobra"
 )
+
+var errConsoleConfig error
 
 var receiveCmd = &cobra.Command{
 	Use:   "receive",
@@ -48,6 +51,14 @@ Requires Docker. Stop with Ctrl+C.`,
   $ snowplow-cli events send --collector localhost:9090 --protocol http --schema iglu:com.example/click/jsonschema/1-0-0 --json '{"label":"buy"}'`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		err := snplog.InitLogging(cmd)
+		if err != nil {
+			return err
+		}
+		errConsoleConfig = config.InitConsoleConfig(cmd)
+		return nil
+	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		port, err := cmd.Flags().GetInt("port")
 		if err != nil {
@@ -80,14 +91,13 @@ Requires Docker. Stop with Ctrl+C.`,
 }
 
 func consoleClient(ctx context.Context, cmd *cobra.Command) *console.ApiClient {
-	err := config.InitConsoleConfig(cmd)
-	_, missing := errors.AsType[*config.MissingConfigError](err)
+	_, missing := errors.AsType[*config.MissingConfigError](errConsoleConfig)
 	if missing {
 		slog.Info("not signed in to Console, schemas that are not on disk come from Iglu Central only")
 		return nil
 	}
-	if err != nil {
-		slog.Warn("could not read the Console configuration, schemas that are not on disk come from Iglu Central only", "error", err)
+	if errConsoleConfig != nil {
+		slog.Warn("could not read the Console configuration, schemas that are not on disk come from Iglu Central only", "error", errConsoleConfig)
 		return nil
 	}
 
@@ -95,7 +105,9 @@ func consoleClient(ctx context.Context, cmd *cobra.Command) *console.ApiClient {
 	apiKey, _ := cmd.Flags().GetString("api-key")
 	host, _ := cmd.Flags().GetString("host")
 	org, _ := cmd.Flags().GetString("org-id")
-	client, err := console.NewApiClient(ctx, host, apiKeyID, apiKey, org)
+	signingIn, cancel := context.WithTimeout(ctx, micro.ConsoleTimeout)
+	defer cancel()
+	client, err := console.NewApiClient(signingIn, host, apiKeyID, apiKey, org)
 	if err != nil {
 		slog.Warn("could not sign in to Console, schemas that are not on disk come from Iglu Central only", "error", err)
 		return nil
