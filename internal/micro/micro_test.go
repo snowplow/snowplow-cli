@@ -12,6 +12,7 @@ package micro
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/snowplow/snowplow-cli/internal/console"
 )
 
 var clickKey = schemaKey{vendor: "com.acme", name: "click", format: "jsonschema", version: "1-0-2"}
@@ -215,6 +217,133 @@ func TestRefresh_ReportsDuplicateEventSpecifications(t *testing.T) {
 	_, specs, _ := get(t, f.handler(), "/event-specs.json", nil)
 	if strings.Count(specs, `"name":"Click buy"`) != 1 {
 		t.Fatalf("event specs: %s", specs)
+	}
+}
+
+func servedEventSpecs(t *testing.T, f *feed) []string {
+	t.Helper()
+	_, body, _ := get(t, f.handler(), "/event-specs.json", nil)
+	var asset struct {
+		EventSpecs []any `json:"eventSpecs"`
+	}
+	err := json.Unmarshal([]byte(body), &asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return versionsOf(t, asset.EventSpecs)
+}
+
+func TestPublishEventSpecs_AddsOlderVersionsFromConsole(t *testing.T) {
+	src, f, _, dpFile := loadedSources(t)
+	src.published = published(t,
+		`{"id":"5ff9aa72-0f6f-4fa7-8b6e-760fd9eb4d58","version":2,"name":"Click buy, as published"}`,
+		`{"id":"5ff9aa72-0f6f-4fa7-8b6e-760fd9eb4d58","version":3,"name":"Click buy, same version as on disk"}`,
+		`{"id":"only-in-console","version":1,"name":"Other plan"}`,
+	)
+
+	count, err := src.publishEventSpecs(f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count == nil || *count != 0 {
+		t.Fatalf("no file was read yet, count=%v", count)
+	}
+	if diff := cmp.Diff([]string{"5ff9aa72-0f6f-4fa7-8b6e-760fd9eb4d58@2", "5ff9aa72-0f6f-4fa7-8b6e-760fd9eb4d58@3", "only-in-console@1"}, servedEventSpecs(t, f)); diff != "" {
+		t.Fatalf("before any file is read: %s", diff)
+	}
+
+	got, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.eventSpecs == nil || *got.eventSpecs != 2 {
+		t.Fatalf("files on disk: %+v", got)
+	}
+	want := []string{
+		"5ff9aa72-0f6f-4fa7-8b6e-760fd9eb4d58@3", "22222222-0f6f-4fa7-8b6e-760fd9eb4d58@none",
+		"5ff9aa72-0f6f-4fa7-8b6e-760fd9eb4d58@2", "only-in-console@1",
+	}
+	if diff := cmp.Diff(want, servedEventSpecs(t, f)); diff != "" {
+		t.Fatal(diff)
+	}
+	_, body, _ := get(t, f.handler(), "/event-specs.json", nil)
+	if strings.Contains(body, "same version as on disk") || !strings.Contains(body, "as published") {
+		t.Fatalf("the version on disk did not replace the same version from Console: %s", body)
+	}
+
+	onDisk, _ := collectEventSpecs(src.eventSpecs)
+	again, err := src.publishEventSpecs(f, onDisk)
+	if err != nil || again != nil {
+		t.Fatalf("nothing changed, but the asset was replaced: count=%v err=%v", again, err)
+	}
+
+	err = os.Remove(dpFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servedEventSpecs(t, f)) != 3 {
+		t.Fatalf("after the file is removed Console versions should be back: %v", servedEventSpecs(t, f))
+	}
+}
+
+func consoleWith(t *testing.T, schemas string, eventSpecs string) *console.ApiClient {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/data-structures/v1/schemas/versions":
+			_, _ = w.Write([]byte(schemas))
+		case "/event-specs/v1/deployments/enrich-payload":
+			_, _ = w.Write([]byte(eventSpecs))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return &console.ApiClient{Http: server.Client(), Jwt: "token", BaseUrl: server.URL, OrgId: "org"}
+}
+
+func TestLoadSources_ServesWhatConsoleHasWhenNothingIsOnDisk(t *testing.T) {
+	client := consoleWith(t,
+		`[{"$schema":"s","self":{"vendor":"com.acme","name":"click","format":"jsonschema","version":"1-0-0"},"type":"object"}]`,
+		`{"eventSpecs":[{"id":"only-in-console","version":1,"name":"Other plan"}]}`,
+	)
+	f := newFeed(newIgluCentral("http://unused.invalid"))
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	src, err := loadSources(t.Context(), Options{DataStructures: []string{missing}, DataProducts: []string{missing}, Console: client}, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff([]string{"only-in-console@1"}, servedEventSpecs(t, f)); diff != "" {
+		t.Fatal(diff)
+	}
+	code, _, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-0", nil)
+	if code != http.StatusOK || len(src.published) != 1 {
+		t.Fatalf("code=%d published=%v", code, src.published)
+	}
+}
+
+func TestLoadSources_ContinuesWhenConsoleFails(t *testing.T) {
+	client := consoleWith(t, `not json`, `not json`)
+	f := newFeed(newIgluCentral("http://unused.invalid"))
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "shop.yaml"), shopDataProduct)
+
+	src, err := loadSources(t.Context(), Options{DataStructures: []string{dir}, DataProducts: []string{dir}, Console: client}, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(src.published) != 0 || len(f.published) != 0 {
+		t.Fatalf("published=%v and %v", src.published, f.published)
+	}
+	if len(servedEventSpecs(t, f)) != 2 {
+		t.Fatalf("the specs on disk are not served: %v", servedEventSpecs(t, f))
 	}
 }
 

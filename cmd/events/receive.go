@@ -38,8 +38,9 @@ Micro reads the files through this command, so a saved change applies without a 
 a data structure is used from the next event, an event specification within a second.
 
 A schema that is not on disk comes from the data structures published in Snowplow Console,
-then from Iglu Central. Console is used when you are signed in with 'snowplow-cli login'
-or have an API key configured, and is read once at start.
+then from Iglu Central. An event specification on disk is treated as its newest version,
+and older versions come from Console. Console is used when you are signed in with
+'snowplow-cli login' or have an API key configured, and is read once at start.
 
 Each received event is logged with the event specifications it matches. Events that fail
 validation are logged with the reason. The Micro UI shows the full events.

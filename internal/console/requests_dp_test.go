@@ -566,3 +566,40 @@ func Test_DeleteEventSpec(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func Test_GetEventSpecEnrichPayload_Ok(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/event-specs/v1/deployments/enrich-payload" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer token" {
+			t.Errorf("bad auth header, got: %s", r.Header.Get("Authorization"))
+		}
+		_, _ = io.WriteString(w, `{"eventSpecs":[{"id":"a","version":1,"sendInvalidToBad":true},{"id":"b","version":2}]}`)
+	}))
+	defer server.Close()
+	client := &ApiClient{Http: &http.Client{}, Jwt: "token", BaseUrl: server.URL}
+
+	specs, err := GetEventSpecEnrichPayload(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(specs) != 2 || string(specs[0]) != `{"id":"a","version":1,"sendInvalidToBad":true}` || string(specs[1]) != `{"id":"b","version":2}` {
+		t.Fatalf("unexpected specs: %s", specs)
+	}
+}
+
+func Test_GetEventSpecEnrichPayload_Fail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"not found"}`)
+	}))
+	defer server.Close()
+	client := &ApiClient{Http: &http.Client{}, Jwt: "token", BaseUrl: server.URL}
+
+	specs, err := GetEventSpecEnrichPayload(context.Background(), client)
+	if err == nil || specs != nil {
+		t.Fatalf("expected an error, got: %s, %v", specs, err)
+	}
+}

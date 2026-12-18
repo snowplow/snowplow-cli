@@ -36,3 +36,28 @@ func TestLoadPublished_GivesUpOnAConsoleThatDoesNotAnswer(t *testing.T) {
 		t.Fatalf("got=%v after %s", got, time.Since(started))
 	}
 }
+
+func TestLoadSources_LoadsEventSpecsWhenTheSchemaRequestHangs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/event-specs/v1/deployments/enrich-payload" {
+			_, _ = w.Write([]byte(`{"eventSpecs":[{"id":"only-in-console","version":1}]}`))
+			return
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	client := &console.ApiClient{Http: server.Client(), Jwt: "token", BaseUrl: server.URL, OrgId: "org"}
+	consoleLoadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { consoleLoadTimeout = ConsoleTimeout })
+	f := newFeed(newIgluCentral("http://unused.invalid"))
+	missing := t.TempDir() + "/missing"
+
+	src, err := loadSources(t.Context(), Options{DataStructures: []string{missing}, DataProducts: []string{missing}, Console: client}, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(f.published) != 0 || len(src.published) != 1 || src.published[0].ID != "only-in-console" {
+		t.Fatalf("schemas=%v event specs=%+v", f.published, src.published)
+	}
+}
