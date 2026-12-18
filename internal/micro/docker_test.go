@@ -20,9 +20,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func freePort(t *testing.T) int {
@@ -87,19 +90,19 @@ func waitForCounts(t *testing.T, collector string, want receivedCounts) {
 	t.Fatalf("Micro has %+v, want %+v", got, want)
 }
 
-func TestRun_AppliesSchemaEditsInMicro(t *testing.T) {
+func startMicro(t *testing.T, dataStructures string, dataProducts string) string {
+	t.Helper()
 	if os.Getenv("SNOWPLOW_CLI_DOCKER_TESTS") == "" {
 		t.Skip("set SNOWPLOW_CLI_DOCKER_TESTS=1 to run the tests that start Snowplow Micro in Docker")
 	}
-	dir := t.TempDir()
-	file := filepath.Join(dir, "click.yaml")
-	writeFile(t, file, clickDataStructure)
 	port := freePort(t)
 	collector := fmt.Sprintf("http://127.0.0.1:%d", port)
 
 	ctx, stop := context.WithCancel(t.Context())
 	stopped := make(chan error, 1)
-	go func() { stopped <- Run(ctx, Options{Image: DefaultImage, Port: port, DataStructures: []string{dir}}) }()
+	go func() {
+		stopped <- Run(ctx, Options{Image: DefaultImage, Port: port, DataStructures: []string{dataStructures}, DataProducts: []string{dataProducts}})
+	}()
 	t.Cleanup(func() {
 		stop()
 		err := <-stopped
@@ -114,6 +117,14 @@ func TestRun_AppliesSchemaEditsInMicro(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return collector
+}
+
+func TestRun_AppliesSchemaEditsInMicro(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "click.yaml")
+	writeFile(t, file, clickDataStructure)
+	collector := startMicro(t, dir, filepath.Join(dir, "no-tracking-plans"))
 
 	sendClick(t, collector, `{"label":"a label that is too long"}`)
 	waitForCounts(t, collector, receivedCounts{Good: 0, Bad: 1})
@@ -122,4 +133,102 @@ func TestRun_AppliesSchemaEditsInMicro(t *testing.T) {
 	time.Sleep(4 * pollInterval)
 	sendClick(t, collector, `{"label":"a label that is too long"}`)
 	waitForCounts(t, collector, receivedCounts{Good: 1, Bad: 1})
+}
+
+func clickPlan(name string, label string) string {
+	return `apiVersion: v1
+resourceType: data-product
+resourceName: 7465b303-a303-41b1-94f0-0093bc7e8c7e
+data:
+  name: Shop
+  sourceApplications: []
+  eventSpecifications:
+    - resourceName: 5ff9aa72-0f6f-4fa7-8b6e-760fd9eb4d58
+      name: ` + name + `
+      event:
+        source: iglu:com.acme/click/jsonschema/1-0-2
+        schema:
+          type: object
+          properties:
+            label:
+              type: string
+              enum:
+                - ` + label + `
+          additionalProperties: false
+      entities:
+        tracked: []
+        enriched: []
+`
+}
+
+type goodEvent struct {
+	Event struct {
+		Sent struct {
+			Data struct {
+				Data map[string]any `json:"data"`
+			} `json:"data"`
+		} `json:"unstruct_event"`
+		Derived struct {
+			Data []struct {
+				Schema string         `json:"schema"`
+				Data   map[string]any `json:"data"`
+			} `json:"data"`
+		} `json:"derived_contexts"`
+	} `json:"event"`
+}
+
+func matchedSpecs(t *testing.T, collector string, attempt string) []string {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var events []goodEvent
+		body := fetch(t, collector+"/micro/good")
+		err := json.Unmarshal(body, &events)
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		for _, event := range events {
+			if event.Event.Sent.Data.Data["attempt"] != attempt {
+				continue
+			}
+			names := []string{}
+			for _, entity := range event.Event.Derived.Data {
+				if strings.HasPrefix(entity.Schema, "iglu:com.snowplowanalytics.snowplow/event_specification/") {
+					names = append(names, fmt.Sprint(entity.Data["name"]))
+				}
+			}
+			return names
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("Micro never received the event of attempt %s", attempt)
+	return nil
+}
+
+func TestRun_AppliesEventSpecEditsInMicro(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "data-structures", "click.yaml"), clickDataStructure)
+	plan := filepath.Join(dir, "data-products", "shop.yaml")
+	writeFile(t, plan, clickPlan("Click buy", "buy"))
+	collector := startMicro(t, filepath.Join(dir, "data-structures"), filepath.Join(dir, "data-products"))
+
+	sendClick(t, collector, `{"label":"buy","attempt":"matching"}`)
+	if diff := cmp.Diff([]string{"Click buy"}, matchedSpecs(t, collector, "matching")); diff != "" {
+		t.Fatal(diff)
+	}
+	sendClick(t, collector, `{"label":"sell","attempt":"mismatching"}`)
+	if diff := cmp.Diff([]string{}, matchedSpecs(t, collector, "mismatching")); diff != "" {
+		t.Fatal(diff)
+	}
+
+	writeFile(t, plan, clickPlan("Click sell", "sell"))
+	for attempt := range 30 {
+		id := fmt.Sprintf("after-edit-%d", attempt)
+		sendClick(t, collector, `{"label":"sell","attempt":"`+id+`"}`)
+		if slices.Equal(matchedSpecs(t, collector, id), []string{"Click sell"}) {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatal("Micro never used the edited event specification")
 }
