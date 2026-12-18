@@ -275,3 +275,52 @@ func TestPoll_FollowsSymlinkedFiles(t *testing.T) {
 		t.Fatalf("edited target: changed=%v problems=%v good=%v", changed, problems, w.good)
 	}
 }
+
+func TestPoll_FollowsSymlinkedFolder(t *testing.T) {
+	target := t.TempDir()
+	writeFile(t, filepath.Join(target, "vendor", "a.yaml"), "one")
+	link := filepath.Join(t.TempDir(), "schemas")
+	err := os.Symlink(target, link)
+	if err != nil {
+		t.Skip("symlinks are not available here")
+	}
+	w := newWatched([]string{link}, textParser)
+
+	changed, problems := w.poll()
+
+	if !changed || len(problems) != 0 {
+		t.Fatalf("changed=%v problems=%v", changed, problems)
+	}
+	if diff := cmp.Diff(map[string]string{filepath.Join(link, "vendor", "a.yaml"): "one"}, w.good); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
+func TestPoll_KeepsOtherFoldersUpToDateWhenOneCannotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every folder")
+	}
+	locked := t.TempDir()
+	healthy := t.TempDir()
+	lockedFile := filepath.Join(locked, "a.yaml")
+	healthyFile := filepath.Join(healthy, "b.yaml")
+	writeFile(t, lockedFile, "one")
+	writeFile(t, healthyFile, "two")
+	w := newWatched([]string{locked, healthy}, textParser)
+	w.poll()
+
+	err := os.Chmod(locked, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0755) })
+	writeFile(t, healthyFile, "two more")
+	changed, problems := w.poll()
+
+	if !changed || len(problems) != 1 {
+		t.Fatalf("changed=%v problems=%v", changed, problems)
+	}
+	if diff := cmp.Diff(map[string]string{lockedFile: "one", healthyFile: "two more"}, w.good); diff != "" {
+		t.Fatal(diff)
+	}
+}

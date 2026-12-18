@@ -28,31 +28,30 @@ type stamp struct {
 type parser[T any] func(file string) (value T, found bool, err error)
 
 type watched[T any] struct {
-	roots     []string
-	parse     parser[T]
-	stamps    map[string]stamp
-	good      map[string]T
-	failures  map[string]string
-	scanError string
+	roots        []string
+	parse        parser[T]
+	stamps       map[string]stamp
+	good         map[string]T
+	failures     map[string]string
+	listings     map[string]map[string]stamp
+	scanFailures map[string]string
 }
 
 func newWatched[T any](roots []string, parse parser[T]) *watched[T] {
-	return &watched[T]{roots: roots, parse: parse, stamps: map[string]stamp{}, good: map[string]T{}, failures: map[string]string{}}
+	return &watched[T]{
+		roots:        roots,
+		parse:        parse,
+		stamps:       map[string]stamp{},
+		good:         map[string]T{},
+		failures:     map[string]string{},
+		listings:     map[string]map[string]stamp{},
+		scanFailures: map[string]string{},
+	}
 }
 
 func (w *watched[T]) poll() (bool, []error) {
-	current, err := scan(w.roots)
-	if err != nil {
-		if err.Error() == w.scanError {
-			return false, nil
-		}
-		w.scanError = err.Error()
-		return false, []error{err}
-	}
-	w.scanError = ""
-
+	current, problems := w.list()
 	changed := false
-	var problems []error
 	for _, file := range slices.Sorted(maps.Keys(current)) {
 		if previous, read := w.stamps[file]; read && previous == current[file] {
 			continue
@@ -103,35 +102,65 @@ func (w *watched[T]) files() []string {
 	return slices.Sorted(maps.Keys(w.good))
 }
 
-func scan(roots []string) (map[string]stamp, error) {
-	stamps := map[string]stamp{}
-	for _, root := range roots {
-		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() || !isResourceFile(path) {
-				return nil
-			}
-			info, err := os.Stat(path)
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() {
-				return nil
-			}
-			stamps[path] = stamp{modTime: info.ModTime().UnixNano(), size: info.Size()}
-			return nil
-		})
+func (w *watched[T]) list() (map[string]stamp, []error) {
+	current := map[string]stamp{}
+	var problems []error
+	for _, root := range w.roots {
+		listing, err := scan(root)
 		if err != nil {
-			return nil, err
+			if w.scanFailures[root] != err.Error() {
+				w.scanFailures[root] = err.Error()
+				problems = append(problems, err)
+			}
+			listing = w.listings[root]
+		} else {
+			delete(w.scanFailures, root)
+			w.listings[root] = listing
 		}
+		maps.Copy(current, listing)
+	}
+	return current, problems
+}
+
+func scan(root string) (map[string]stamp, error) {
+	stamps := map[string]stamp{}
+	resolved, err := filepath.EvalSymlinks(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return stamps, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	err = filepath.WalkDir(resolved, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !isResourceFile(path) {
+			return nil
+		}
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		inRoot, err := filepath.Rel(resolved, path)
+		if err != nil {
+			return err
+		}
+		stamps[filepath.Join(root, inRoot)] = stamp{modTime: info.ModTime().UnixNano(), size: info.Size()}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return stamps, nil
 }
