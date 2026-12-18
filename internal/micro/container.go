@@ -23,8 +23,10 @@ import (
 )
 
 const (
-	DefaultImage  = "snowplow/snowplow-micro:4.7.1"
-	containerPort = 9090
+	DefaultImage   = "snowplow/snowplow-micro:4.7.1"
+	containerPort  = 9090
+	ownerLabel     = "snowplow-cli.owner"
+	cleanupTimeout = 20 * time.Second
 )
 
 var errMicroStopped = errors.New("micro stopped unexpectedly")
@@ -34,6 +36,7 @@ var withoutProxy = &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout:
 type container struct {
 	image string
 	port  int
+	owner string
 }
 
 func (c container) name() string {
@@ -44,6 +47,7 @@ func (c container) createArgs() []string {
 	return []string{
 		"create", "--rm",
 		"--name", c.name(),
+		"--label", ownerLabel + "=" + c.owner,
 		"--publish", fmt.Sprintf("127.0.0.1:%d:%d", c.port, containerPort),
 		c.image,
 		"--output-json",
@@ -51,21 +55,13 @@ func (c container) createArgs() []string {
 }
 
 func (c container) start(ctx context.Context) error {
-	err := c.ensureImage(ctx)
-	if err != nil {
-		return err
-	}
-
-	_, err = docker(ctx, c.createArgs()...)
+	_, err := docker(ctx, c.createArgs()...)
 	if err != nil {
 		return err
 	}
 
 	_, err = docker(ctx, "start", c.name())
-	if err != nil {
-		return errors.Join(err, c.remove(ctx))
-	}
-	return nil
+	return err
 }
 
 func (c container) follow(ctx context.Context, stdout io.Writer, stderr io.Writer) error {
@@ -82,17 +78,15 @@ func (c container) follow(ctx context.Context, stdout io.Writer, stderr io.Write
 	return errMicroStopped
 }
 
-func (c container) exists(ctx context.Context) bool {
-	_, err := docker(ctx, "container", "inspect", c.name())
-	return err == nil
-}
-
 func (c container) remove(ctx context.Context) error {
-	ctx = context.WithoutCancel(ctx)
-	if !c.exists(ctx) {
-		return nil
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+
+	id, err := docker(ctx, "ps", "--all", "--quiet", "--filter", "label="+ownerLabel+"="+c.owner)
+	if err != nil || id == "" {
+		return err
 	}
-	out, err := docker(ctx, "rm", "--force", c.name())
+	out, err := docker(ctx, "rm", "--force", id)
 	if err != nil && !isAlreadyGone(out) {
 		return err
 	}

@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+
+	"github.com/google/uuid"
 )
 
 type Options struct {
@@ -24,13 +26,16 @@ type Options struct {
 }
 
 func Run(ctx context.Context, opts Options) error {
+	if opts.Port < 1 || opts.Port > 65535 {
+		return fmt.Errorf("port must be between 1 and 65535, got %d", opts.Port)
+	}
 	_, err := exec.LookPath("docker")
 	if err != nil {
 		return fmt.Errorf("docker is needed to run Snowplow Micro: %w", err)
 	}
 
-	micro := container{image: opts.Image, port: opts.Port}
-	err = micro.start(ctx)
+	micro := container{image: opts.Image, port: opts.Port, owner: uuid.NewString()}
+	err = micro.ensureImage(ctx)
 	if err != nil {
 		return unlessStopped(ctx, err)
 	}
@@ -41,6 +46,10 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}()
 
+	err = micro.start(ctx)
+	if err != nil {
+		return unlessStopped(ctx, err)
+	}
 	return unlessStopped(ctx, supervise(ctx, micro))
 }
 

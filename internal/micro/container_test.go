@@ -67,13 +67,14 @@ func TestIsAlreadyGone(t *testing.T) {
 }
 
 func TestContainerCreateArgs(t *testing.T) {
-	c := container{image: "snowplow/snowplow-micro:1.2.3", port: 9191}
+	c := container{image: "snowplow/snowplow-micro:1.2.3", port: 9191, owner: "run-1"}
 
 	args := c.createArgs()
 
 	want := []string{
 		"create", "--rm",
 		"--name", "snowplow-cli-micro-9191",
+		"--label", "snowplow-cli.owner=run-1",
 		"--publish", "127.0.0.1:9191:9090",
 		"snowplow/snowplow-micro:1.2.3",
 		"--output-json",
