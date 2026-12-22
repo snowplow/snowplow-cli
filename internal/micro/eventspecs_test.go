@@ -136,6 +136,14 @@ func TestParseDataProduct_RejectsInvalidFiles(t *testing.T) {
 			content: "apiVersion: v1\n  : : broken",
 			mention: "shop.yaml",
 		},
+		"fractional minimum": {
+			content: strings.Replace(shopDataProduct, "minCardinality: 1", "minCardinality: 0.5", 1),
+			mention: "/data/eventSpecifications/0/entities/tracked/0/minCardinality",
+		},
+		"fractional maximum": {
+			content: strings.Replace(shopDataProduct, "maxCardinality: 5", "maxCardinality: 1.5", 1),
+			mention: "/data/eventSpecifications/0/entities/tracked/0/maxCardinality",
+		},
 		"wrong shape": {
 			content: strings.Replace(shopDataProduct, "  name: Shop\n", "", 1),
 			mention: "name",

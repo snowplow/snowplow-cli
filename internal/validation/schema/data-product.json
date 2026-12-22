@@ -268,11 +268,11 @@
                         },
                         "minCardinality": {
                           "description": "The minimum number of this entity type that will be attached.",
-                          "type": "number"
+                          "type": "integer"
                         },
                         "maxCardinality": {
                           "description": "The maximum number of this entity type that will be attached.",
-                          "type": "number"
+                          "type": "integer"
                         },
                         "schema": {
                           "$ref": "#/$defs/schema"
@@ -298,11 +298,11 @@
                         },
                         "minCardinality": {
                           "description": "The minimum number of this entity type that will be attached.",
-                          "type": "number"
+                          "type": "integer"
                         },
                         "maxCardinality": {
                           "description": "The maximum number of this entity type that will be attached.",
-                          "type": "number"
+                          "type": "integer"
                         },
                         "schema": {
                           "$ref": "#/$defs/schema"
