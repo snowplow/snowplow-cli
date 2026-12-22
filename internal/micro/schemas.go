@@ -15,12 +15,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/santhosh-tekuri/jsonschema/v5"
 	"github.com/snowplow/snowplow-cli/internal/util"
 	"github.com/snowplow/snowplow-cli/internal/validation"
 )
+
+var igluKeyPattern = regexp.MustCompile(`^iglu:[a-zA-Z0-9-_.]+/[a-zA-Z0-9-_]+/[a-zA-Z0-9-_]+/[1-9][0-9]*(-(0|[1-9][0-9]*)){2}$`)
+var draft4Schema = jsonschema.MustCompile("http://json-schema.org/draft-04/schema#")
 
 type schemaKey struct {
 	vendor  string
@@ -64,6 +69,13 @@ func parseDataStructure(file string) (schema, bool, error) {
 	}
 
 	key := schemaKey{vendor: data.Self.Vendor, name: data.Self.Name, format: data.Self.Format, version: data.Self.Version}
+	if !igluKeyPattern.MatchString(key.uri()) {
+		return schema{}, false, fmt.Errorf("%s: %s is not a valid schema reference", file, key.uri())
+	}
+	err = draft4Schema.Validate(ds.Data)
+	if err != nil {
+		return schema{}, false, fmt.Errorf("%s: %w", file, err)
+	}
 	return schema{key: key, body: body}, true, nil
 }
 

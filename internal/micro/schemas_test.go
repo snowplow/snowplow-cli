@@ -72,7 +72,7 @@ func TestParseDataStructure(t *testing.T) {
 func TestParseDataStructure_Json(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "click.json")
 	writeFile(t, file, `{"apiVersion":"v1","resourceType":"data-structure","meta":{"hidden":false,"schemaType":"entity","customData":{}},
-		"data":{"$schema":"s","self":{"vendor":"com.acme","name":"user","format":"jsonschema","version":"2-0-0"},"type":"object"}}`)
+		"data":{"$schema":"http://iglucentral.com/schemas/com.snowplowanalytics.self-desc/schema/jsonschema/1-0-0#","self":{"vendor":"com.acme","name":"user","format":"jsonschema","version":"2-0-0"},"type":"object"}}`)
 
 	got, found, err := parseDataStructure(file)
 	if err != nil || !found || got.key.uri() != "iglu:com.acme/user/jsonschema/2-0-0" {
@@ -109,6 +109,30 @@ func TestParseDataStructure_RejectsInvalidFiles(t *testing.T) {
 				t.Fatalf("the error does not name the file: %v", err)
 			}
 		})
+	}
+}
+
+func TestDataStructureEditsKeepLastValidSchema(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "click.yaml")
+	w := newWatched([]string{dir}, parseDataStructure)
+	writeFile(t, file, clickDataStructure)
+	if changed, problems := w.poll(); !changed || len(problems) != 0 {
+		t.Fatalf("initial load: changed=%v problems=%v", changed, problems)
+	}
+	original := w.good[file]
+	for _, edit := range []string{
+		strings.Replace(clickDataStructure, "version: 1-0-2", "version: 1-0-", 1),
+		strings.Replace(clickDataStructure, "maxLength: 10", "maxLength: nope", 1),
+	} {
+		writeFile(t, file, edit)
+		changed, problems := w.poll()
+		if changed || len(problems) != 1 || !strings.Contains(problems[0].Error(), file) {
+			t.Fatalf("invalid edit: changed=%v problems=%v", changed, problems)
+		}
+		if diff := cmp.Diff(original, w.good[file], cmp.AllowUnexported(schema{}, schemaKey{})); diff != "" {
+			t.Fatal(diff)
+		}
 	}
 }
 
