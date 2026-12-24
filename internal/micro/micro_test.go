@@ -11,6 +11,8 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package micro
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,67 +25,117 @@ import (
 
 var clickKey = schemaKey{vendor: "com.acme", name: "click", format: "jsonschema", version: "1-0-2"}
 
-func loadedSources(t *testing.T) (sources, *feed, string) {
+func loadedSources(t *testing.T) (sources, *feed, string, string) {
 	t.Helper()
-	dsDir := filepath.Join(t.TempDir(), "data-structures")
+	dir := t.TempDir()
+	dsDir := filepath.Join(dir, "data-structures")
+	dpDir := filepath.Join(dir, "data-products")
 	dsFile := filepath.Join(dsDir, "com.acme", "click.yaml")
+	dpFile := filepath.Join(dpDir, "shop.yaml")
 	writeFile(t, dsFile, clickDataStructure)
+	writeFile(t, dpFile, shopDataProduct)
 
-	src := sources{schemas: newWatched([]string{dsDir}, parseDataStructure)}
-	return src, newFeed(newIgluCentral("http://unused.invalid")), dsFile
+	src := sources{
+		schemas:    newWatched([]string{dsDir}, parseDataStructure),
+		eventSpecs: newWatched([]string{dpDir}, parseDataProduct),
+	}
+	return src, newFeed(newIgluCentral("http://unused.invalid")), dsFile, dpFile
 }
 
 func TestRefresh_PublishesFilesToTheFeed(t *testing.T) {
-	src, f, _ := loadedSources(t)
+	src, f, _, _ := loadedSources(t)
 
-	got := src.refresh(f)
+	got, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if diff := cmp.Diff([]schemaKey{clickKey}, got.updated, cmp.AllowUnexported(schemaKey{})); diff != "" {
 		t.Fatal(diff)
 	}
-	if len(got.removed) != 0 || len(got.problems) != 0 {
+	if got.eventSpecs == nil || *got.eventSpecs != 2 || len(got.removed) != 0 || len(got.problems) != 0 {
 		t.Fatalf("first load: %+v", got)
 	}
-	code, body, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-2")
+	code, body, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-2", nil)
 	if code != http.StatusOK || !strings.Contains(body, `"maxLength":10`) {
 		t.Fatalf("code=%d body=%s", code, body)
 	}
+	_, specs, _ := get(t, f.handler(), "/event-specs.json", nil)
+	if !strings.Contains(specs, `"name":"Click buy"`) || !strings.Contains(specs, `"name":"View"`) {
+		t.Fatalf("event specs: %s", specs)
+	}
 
-	got = src.refresh(f)
+	got, err = src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if diff := cmp.Diff(changes{}, got, cmp.AllowUnexported(changes{})); diff != "" {
 		t.Fatalf("nothing changed on disk: %s", diff)
 	}
 }
 
 func TestRefresh_PublishesEditsToTheFeed(t *testing.T) {
-	src, f, dsFile := loadedSources(t)
-	src.refresh(f)
+	src, f, dsFile, dpFile := loadedSources(t)
+	_, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, header := get(t, f.handler(), "/event-specs.json", nil)
+	etag := header.Get("ETag")
 
 	writeFile(t, dsFile, strings.Replace(clickDataStructure, "maxLength: 10", "maxLength: 255", 1))
-	got := src.refresh(f)
+	writeFile(t, dpFile, strings.Replace(shopDataProduct, "name: Click buy", "name: Click to buy", 1))
+	got, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if diff := cmp.Diff([]schemaKey{clickKey}, got.updated, cmp.AllowUnexported(schemaKey{})); diff != "" {
 		t.Fatal(diff)
 	}
-	_, body, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-2")
+	if got.eventSpecs == nil || *got.eventSpecs != 2 {
+		t.Fatalf("edit: %+v", got)
+	}
+	_, body, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-2", nil)
 	if !strings.Contains(body, `"maxLength":255`) {
 		t.Fatalf("body=%s", body)
+	}
+	code, specs, _ := get(t, f.handler(), "/event-specs.json", map[string]string{"If-None-Match": etag})
+	if code != http.StatusOK || !strings.Contains(specs, `"name":"Click to buy"`) {
+		t.Fatalf("code=%d event specs: %s", code, specs)
 	}
 }
 
 func TestRefresh_KeepsServingLastValidVersions(t *testing.T) {
-	src, f, dsFile := loadedSources(t)
-	src.refresh(f)
+	dir := t.TempDir()
+	dsFile := filepath.Join(dir, "ds", "click.yaml")
+	dpFile := filepath.Join(dir, "dp", "shop.yaml")
+	writeFile(t, dsFile, clickDataStructure)
+	writeFile(t, dpFile, shopDataProduct)
+	src := sources{
+		schemas:    newWatched([]string{filepath.Join(dir, "ds")}, parseDataStructure),
+		eventSpecs: newWatched([]string{filepath.Join(dir, "dp")}, parseDataProduct),
+	}
+	f := newFeed(newIgluCentral("http://unused.invalid"))
+	_, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	writeFile(t, dsFile, clickDataStructure+"  : : broken")
-	got := src.refresh(f)
-
-	if len(got.problems) != 1 || len(got.updated) != 0 || len(got.removed) != 0 {
-		t.Fatalf("broken file: %+v", got)
+	writeFile(t, dpFile, shopDataProduct+"  : : broken")
+	got, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
 	}
-	code, _, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-2")
-	if code != http.StatusOK {
-		t.Fatalf("code=%d", code)
+
+	if len(got.problems) != 2 || len(got.updated) != 0 || len(got.removed) != 0 || got.eventSpecs != nil {
+		t.Fatalf("broken files: %+v", got)
+	}
+	code, _, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-2", nil)
+	_, specs, _ := get(t, f.handler(), "/event-specs.json", nil)
+	if code != http.StatusOK || !strings.Contains(specs, `"name":"Click buy"`) {
+		t.Fatalf("code=%d event specs: %s", code, specs)
 	}
 }
 
@@ -95,27 +147,74 @@ func TestRefresh_ReportsRemovedAndDuplicateDataStructures(t *testing.T) {
 	second := filepath.Join(dir, "b.yaml")
 	writeFile(t, first, clickDataStructure)
 	writeFile(t, second, clickDataStructure)
-	src := sources{schemas: newWatched([]string{dir}, parseDataStructure)}
+	src := sources{
+		schemas:    newWatched([]string{dir}, parseDataStructure),
+		eventSpecs: newWatched[[]eventSpec](nil, parseDataProduct),
+	}
 	f := newFeed(newIgluCentral(central.URL))
 
-	got := src.refresh(f)
+	got, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got.problems) != 1 || !strings.Contains(got.problems[0].Error(), "is already defined in") {
 		t.Fatalf("problems=%v", got.problems)
 	}
 
 	for _, file := range []string{first, second} {
-		err := os.Remove(file)
+		err = os.Remove(file)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	got = src.refresh(f)
+	got, err = src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if diff := cmp.Diff([]schemaKey{clickKey}, got.removed, cmp.AllowUnexported(schemaKey{})); diff != "" {
 		t.Fatal(diff)
 	}
-	code, _, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-2")
+	code, _, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-2", nil)
 	if code != http.StatusNotFound {
 		t.Fatalf("a removed data structure is still served: code=%d", code)
+	}
+}
+
+func TestDescribeExit(t *testing.T) {
+	stopped := errors.New("micro stopped with exit code 1")
+
+	if got := describeExit(stopped, true, "http://host.docker.internal:4000"); !errors.Is(got, stopped) || got.Error() != stopped.Error() {
+		t.Fatalf("reached feed: %v", got)
+	}
+
+	got := describeExit(stopped, false, "http://host.docker.internal:4000")
+	if !errors.Is(got, stopped) || !strings.Contains(got.Error(), "did not reach this CLI at http://host.docker.internal:4000") {
+		t.Fatalf("unreached feed: %v", got)
+	}
+
+	if got := describeExit(context.Canceled, false, "http://host.docker.internal:4000"); got.Error() != context.Canceled.Error() {
+		t.Fatalf("requested stop: %v", got)
+	}
+}
+
+func TestRefresh_ReportsDuplicateEventSpecifications(t *testing.T) {
+	src, f, _, dpFile := loadedSources(t)
+	writeFile(t, filepath.Join(filepath.Dir(dpFile), "shop-copy.yaml"), shopDataProduct)
+
+	got, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.eventSpecs == nil || *got.eventSpecs != 2 {
+		t.Fatalf("the copies were counted: %+v", got)
+	}
+	if len(got.problems) != 2 || !strings.Contains(got.problems[0].Error(), `event specification "Click buy"`) || !strings.Contains(got.problems[1].Error(), "is already defined in") {
+		t.Fatalf("problems=%v", got.problems)
+	}
+	_, specs, _ := get(t, f.handler(), "/event-specs.json", nil)
+	if strings.Count(specs, `"name":"Click buy"`) != 1 {
+		t.Fatalf("event specs: %s", specs)
 	}
 }
 

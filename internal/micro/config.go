@@ -16,7 +16,17 @@ import (
 	"encoding/json"
 )
 
-const igluConfigPath = "config/iglu.json"
+const (
+	igluConfigPath      = "config/iglu.json"
+	microConfigPath     = "config/micro.conf"
+	eventSpecConfigPath = "config/enrichments/event_spec.json"
+	eventSpecsFile      = "event-specs.json"
+
+	microConfig = `enrich {
+  assetsUpdatePeriod = "1 second"
+}
+`
+)
 
 func igluConfig(feedURL string) ([]byte, error) {
 	return json.MarshalIndent(map[string]any{
@@ -35,8 +45,27 @@ func igluConfig(feedURL string) ([]byte, error) {
 	}, "", "  ")
 }
 
+func eventSpecConfig(feedURL string) ([]byte, error) {
+	return json.MarshalIndent(map[string]any{
+		"schema": "iglu:com.snowplowanalytics.snowplow.enrichments/event_spec_enrichment_config/jsonschema/1-0-0",
+		"data": map[string]any{
+			"name":    "event_spec_enrichment_config",
+			"vendor":  "com.snowplowanalytics.snowplow.enrichments",
+			"enabled": true,
+			"parameters": map[string]any{
+				"uri":      feedURL,
+				"database": eventSpecsFile,
+			},
+		},
+	}, "", "  ")
+}
+
 func configArchive(feedURL string) ([]byte, error) {
 	iglu, err := igluConfig(feedURL)
+	if err != nil {
+		return nil, err
+	}
+	eventSpec, err := eventSpecConfig(feedURL)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +75,10 @@ func configArchive(feedURL string) ([]byte, error) {
 		body []byte
 	}{
 		{"config/", nil},
+		{"config/enrichments/", nil},
 		{igluConfigPath, iglu},
+		{microConfigPath, []byte(microConfig)},
+		{eventSpecConfigPath, eventSpec},
 	}
 
 	buf := new(bytes.Buffer)
