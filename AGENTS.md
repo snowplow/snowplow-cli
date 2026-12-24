@@ -41,7 +41,7 @@ Run all four after every code change and fix what they report before you call th
 
 **Mutation testing:** After writing or changing ANY test, load the [mutation-testing](.claude/skills/mutation-testing/SKILL.md) skill before you call the test work done. It runs Gremlins on the lines the branch changed and tells you when a run can be skipped. It is not part of CI, so running it is on the PR author.
 
-**Dependency updates:** A dependency update covers `go.mod`, the action versions in `.github/workflows/` and the Snowplow Micro version that `events receive` runs: `microVersion` in `internal/micro/container.go`.
+**Dependency updates:** A dependency update covers `go.mod`, the action versions in `.github/workflows/` and the Snowplow Micro version that `events receive` runs: `microVersion` in `internal/micro/container.go`. CI doesn't start Micro, so after changing that version run `SNOWPLOW_CLI_DOCKER_TESTS=1 go test ./internal/micro/` with Docker running.
 
 The release pipeline is GitHub Actions and publishes to GitHub Releases, Homebrew (`snowplow/taps`), and npm (`@snowplow/snowplow-cli` via `npm/`). Release steps and known issues are in `RELEASING.md`.
 
