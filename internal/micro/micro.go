@@ -29,6 +29,8 @@ const (
 	pollInterval   = 250 * time.Millisecond
 )
 
+var consoleLoadTimeout = ConsoleTimeout
+
 type Options struct {
 	Image          string
 	Port           int
@@ -40,6 +42,7 @@ type Options struct {
 type sources struct {
 	schemas    *watched[schema]
 	eventSpecs *watched[[]eventSpec]
+	published  []publishedSpec
 }
 
 type changes struct {
@@ -77,7 +80,7 @@ func (s sources) refresh(f *feed) (changes, error) {
 }
 
 func (s sources) publishEventSpecs(f *feed, specs []eventSpec) (*int, error) {
-	body, err := json.Marshal(eventSpecsAsset{EventSpecs: specs})
+	body, err := json.Marshal(eventSpecsAsset{EventSpecs: mergeEventSpecs(specs, s.published)})
 	if err != nil {
 		return nil, err
 	}
@@ -107,29 +110,46 @@ func logChanges(c changes) {
 	}
 }
 
+func loadPublishedEventSpecs(ctx context.Context, client *console.ApiClient) []publishedSpec {
+	ctx, cancel := context.WithTimeout(ctx, consoleLoadTimeout)
+	defer cancel()
+	published, err := publishedEventSpecs(ctx, client)
+	if err != nil {
+		slog.Warn("could not load event specifications from Console, only the ones on disk are used", "error", err)
+		return nil
+	}
+	slog.Info("using event specifications from Console for versions that are not on disk", "versions", len(published))
+	return published
+}
+
 func loadSources(ctx context.Context, opts Options, f *feed) (sources, error) {
 	src := sources{
 		schemas:    newWatched(opts.DataStructures, parseDataStructure),
 		eventSpecs: newWatched(opts.DataProducts, parseDataProduct),
 	}
 	if opts.Console != nil {
-		loading, cancel := context.WithTimeout(ctx, ConsoleTimeout)
-		defer cancel()
-		f.published = loadPublished(loading, opts.Console)
+		f.published = loadPublished(ctx, opts.Console)
+		src.published = loadPublishedEventSpecs(ctx, opts.Console)
 	}
 
 	initial, err := src.refresh(f)
 	if err != nil {
 		return src, err
 	}
+	specs, _ := collectEventSpecs(src.eventSpecs)
+	_, err = src.publishEventSpecs(f, specs)
+	if err != nil {
+		return src, err
+	}
 	logProblems(initial.problems)
 	slog.Info("watching data structures", "paths", opts.DataStructures, "count", len(*f.schemas.Load()))
-	specs, _ := collectEventSpecs(src.eventSpecs)
 	slog.Info("watching tracking plans", "paths", opts.DataProducts, "event_specifications", len(specs))
 	return src, nil
 }
 
 func loadPublished(ctx context.Context, client *console.ApiClient) catalog {
+	ctx, cancel := context.WithTimeout(ctx, consoleLoadTimeout)
+	defer cancel()
 	published, err := publishedCatalog(ctx, client)
 	if err != nil {
 		slog.Warn("could not load data structures from Console, schemas that are not on disk come from Iglu Central only", "error", err)
