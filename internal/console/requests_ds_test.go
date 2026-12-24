@@ -1193,3 +1193,44 @@ func TestGetAllDataStructures_LogsLegacyCounts(t *testing.T) {
 		})
 	}
 }
+
+func Test_GetAllSchemaVersions_Ok(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/data-structures/v1/schemas/versions" || r.URL.RawQuery != "" {
+			t.Errorf("unexpected request %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		if r.Header.Get("Authorization") != "Bearer token" {
+			t.Errorf("bad auth header, got: %s", r.Header.Get("Authorization"))
+		}
+		_, _ = io.WriteString(w, `[{"self":{"vendor":"com.acme","name":"click","format":"jsonschema","version":"1-0-0"}},{"self":{"vendor":"com.acme","name":"click","format":"jsonschema","version":"1-0-1"}}]`)
+	}))
+	defer server.Close()
+	client := &ApiClient{Http: &http.Client{}, Jwt: "token", BaseUrl: server.URL}
+
+	schemas, err := GetAllSchemaVersions(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(schemas) != 2 {
+		t.Fatalf("expected 2 schema versions, got: %d", len(schemas))
+	}
+	self, ok := schemas[1]["self"].(map[string]any)
+	if !ok || self["version"] != "1-0-1" {
+		t.Errorf("unexpected second schema: %v", schemas[1])
+	}
+}
+
+func Test_GetAllSchemaVersions_Fail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"message":"unauthorized"}`)
+	}))
+	defer server.Close()
+	client := &ApiClient{Http: &http.Client{}, Jwt: "token", BaseUrl: server.URL}
+
+	schemas, err := GetAllSchemaVersions(context.Background(), client)
+	if err == nil || schemas != nil {
+		t.Fatalf("expected an error, got: %v, %v", schemas, err)
+	}
+}

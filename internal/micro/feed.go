@@ -44,6 +44,7 @@ func newAsset(body []byte) *asset {
 
 type feed struct {
 	schemas    atomic.Pointer[catalog]
+	published  catalog
 	eventSpecs atomic.Pointer[asset]
 	reached    atomic.Bool
 	central    *igluCentral
@@ -80,6 +81,11 @@ func (f *feed) serveSchema(w http.ResponseWriter, r *http.Request) {
 
 	body, local := (*f.schemas.Load())[key]
 	if local {
+		writeJSON(w, body)
+		return
+	}
+	body, published := f.published[key]
+	if published {
 		writeJSON(w, body)
 		return
 	}
