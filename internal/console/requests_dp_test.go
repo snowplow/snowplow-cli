@@ -566,3 +566,45 @@ func Test_DeleteEventSpec(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func Test_GetEventSpecEnrichPayload_UsesOrganizationRouteWithApiKey(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/msc/v1/organizations/orgid/credentials/v3/token", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"accessToken":"token"}`)
+	})
+	mux.HandleFunc("GET /api/msc/v1/organizations/orgid/event-specs/v1/enrich-payload", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer token" {
+			t.Errorf("bad auth header, got: %s", r.Header.Get("Authorization"))
+		}
+		_, _ = io.WriteString(w, `{"eventSpecs":[{"id":"a","version":1,"sendInvalidToBad":true},{"id":"b","version":2}]}`)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	client, err := NewApiClient(t.Context(), server.URL, "key-id", "key", "orgid")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	specs, err := GetEventSpecEnrichPayload(t.Context(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(specs) != 2 || string(specs[0]) != `{"id":"a","version":1,"sendInvalidToBad":true}` || string(specs[1]) != `{"id":"b","version":2}` {
+		t.Fatalf("unexpected specs: %s", specs)
+	}
+}
+
+func Test_GetEventSpecEnrichPayload_Fail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"not found"}`)
+	}))
+	defer server.Close()
+	client := &ApiClient{Http: &http.Client{}, Jwt: "token", BaseUrl: server.URL}
+
+	specs, err := GetEventSpecEnrichPayload(context.Background(), client)
+	if err == nil || specs != nil {
+		t.Fatalf("expected an error, got: %s, %v", specs, err)
+	}
+}
