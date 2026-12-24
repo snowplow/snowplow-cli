@@ -26,7 +26,8 @@ import (
 )
 
 const (
-	DefaultImage  = "snowplow/snowplow-micro:4.7.1"
+	microVersion  = "4.7.1"
+	DefaultImage  = "snowplow/snowplow-micro:" + microVersion
 	containerPort = 9090
 	hostAlias     = "host.docker.internal"
 	ownerLabel    = "snowplow-cli.owner"
