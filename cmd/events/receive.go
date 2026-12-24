@@ -16,20 +16,26 @@ import (
 	"syscall"
 
 	"github.com/snowplow/snowplow-cli/internal/micro"
+	"github.com/snowplow/snowplow-cli/internal/util"
 	"github.com/spf13/cobra"
 )
 
 var receiveCmd = &cobra.Command{
 	Use:   "receive",
-	Short: "Receive events in a local Snowplow Micro",
-	Long: `Start Snowplow Micro in Docker and log the events it receives.
+	Short: "Receive events in a local Snowplow Micro that follows your local files",
+	Long: `Start Snowplow Micro in Docker and validate the events it receives against the
+data structures on disk.
 
-Micro validates each event against the schemas in Iglu Central. Events that fail validation
-are logged with the reason. The Micro UI shows the full events.
+Micro reads the files through this command, so a saved data structure is used from the next
+event, without a restart. Schemas that are not on disk come from Iglu Central.
+
+Each received event is logged. Events that fail validation are logged with the reason.
+The Micro UI shows the full events.
 
 Requires Docker. Stop with Ctrl+C.`,
 	Example: `  $ snowplow-cli events receive
   $ snowplow-cli events receive --port 9191
+  $ snowplow-cli events receive --data-structures ./schemas
   $ snowplow-cli events send --collector localhost:9090 --protocol http --schema iglu:com.example/click/jsonschema/1-0-0 --json '{"label":"buy"}'`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
@@ -42,11 +48,19 @@ Requires Docker. Stop with Ctrl+C.`,
 		if err != nil {
 			return err
 		}
+		dataStructures, err := cmd.Flags().GetStringArray("data-structures")
+		if err != nil {
+			return err
+		}
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 
-		return micro.Run(ctx, micro.Options{Image: image, Port: port})
+		return micro.Run(ctx, micro.Options{
+			Image:          image,
+			Port:           port,
+			DataStructures: dataStructures,
+		})
 	},
 }
 
@@ -54,4 +68,5 @@ func init() {
 	f := receiveCmd.Flags()
 	f.Int("port", 9090, "Local port for the Micro collector and UI")
 	f.String("image", micro.DefaultImage, "Snowplow Micro Docker image")
+	f.StringArray("data-structures", []string{util.DataStructuresFolder}, "Directory with data structures, can be repeated")
 }

@@ -1,0 +1,125 @@
+/*
+Copyright (c) 2013-present Snowplow Analytics Ltd.
+All rights reserved.
+This software is made available by Snowplow Analytics, Ltd.,
+under the terms of the Snowplow Limited Use License Agreement, Version 1.0
+located at https://docs.snowplow.io/limited-use-license-1.0
+BY INSTALLING, DOWNLOADING, ACCESSING, USING OR DISTRIBUTING ANY PORTION
+OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
+*/
+
+package micro
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	address, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("unexpected address %v", listener.Addr())
+	}
+	return address.Port
+}
+
+func sendClick(t *testing.T, collector string, data string) {
+	t.Helper()
+	event := `{"schema":"iglu:com.snowplowanalytics.snowplow/unstruct_event/jsonschema/1-0-0","data":{"schema":"iglu:com.acme/click/jsonschema/1-0-2","data":` + data + `}}`
+	query := url.Values{"e": {"ue"}, "ue_pr": {event}, "p": {"web"}, "tv": {"test"}, "aid": {"test"}}
+	fetch(t, collector+"/i?"+query.Encode())
+}
+
+func fetch(t *testing.T, location string) []byte {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, location, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+type receivedCounts struct {
+	Good int `json:"good"`
+	Bad  int `json:"bad"`
+}
+
+func waitForCounts(t *testing.T, collector string, want receivedCounts) {
+	t.Helper()
+	var got receivedCounts
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		body := fetch(t, collector+"/micro/all")
+		err := json.Unmarshal(body, &got)
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if got == want {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("Micro has %+v, want %+v", got, want)
+}
+
+func TestRun_AppliesSchemaEditsInMicro(t *testing.T) {
+	if os.Getenv("SNOWPLOW_CLI_DOCKER_TESTS") == "" {
+		t.Skip("set SNOWPLOW_CLI_DOCKER_TESTS=1 to run the tests that start Snowplow Micro in Docker")
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "click.yaml")
+	writeFile(t, file, clickDataStructure)
+	port := freePort(t)
+	collector := fmt.Sprintf("http://127.0.0.1:%d", port)
+
+	ctx, stop := context.WithCancel(t.Context())
+	stopped := make(chan error, 1)
+	go func() { stopped <- Run(ctx, Options{Image: DefaultImage, Port: port, DataStructures: []string{dir}}) }()
+	t.Cleanup(func() {
+		stop()
+		err := <-stopped
+		if err != nil {
+			t.Errorf("Run failed: %v", err)
+		}
+	})
+
+	starting, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	err := waitHealthy(starting, collector+"/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sendClick(t, collector, `{"label":"a label that is too long"}`)
+	waitForCounts(t, collector, receivedCounts{Good: 0, Bad: 1})
+
+	writeFile(t, file, strings.Replace(clickDataStructure, "maxLength: 10", "maxLength: 255", 1))
+	time.Sleep(4 * pollInterval)
+	sendClick(t, collector, `{"label":"a label that is too long"}`)
+	waitForCounts(t, collector, receivedCounts{Good: 1, Bad: 1})
+}
