@@ -61,7 +61,7 @@ Requires Docker. Stop with Ctrl+C.`,
 			return err
 		}
 		errConsoleConfig = config.InitConsoleConfig(cmd)
-		return nil
+		return snplog.InitLogging(cmd)
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		port, err := cmd.Flags().GetInt("port")

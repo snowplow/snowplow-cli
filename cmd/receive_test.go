@@ -11,6 +11,9 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package cmd
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,5 +39,34 @@ func Test_EventsReceive_FailsOnConfigItCannotApply(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "not-a-port") {
 		t.Fatalf("a port that cannot be applied was ignored: %v", err)
+	}
+}
+
+func Test_EventsReceive_UsesOutputSettingsFromConfig(t *testing.T) {
+	isolateCommandInTest(t, "events", "receive")
+	t.Setenv("SNOWPLOW_CONSOLE_PORT", "0")
+	t.Setenv("SNOWPLOW_CONSOLE_JSON_OUTPUT", "true")
+	captured, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = captured
+	t.Cleanup(func() { os.Stdout = stdout })
+
+	RootCmd.SetArgs([]string{"events", "receive"})
+	_ = RootCmd.Execute()
+
+	logged, err := os.ReadFile(captured.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(string(logged), "\n")
+	var line struct {
+		Msg string `json:"msg"`
+	}
+	err = json.Unmarshal([]byte(first), &line)
+	if err != nil || !strings.HasPrefix(line.Msg, "not signed in to Console") {
+		t.Fatalf("the output is not JSON as the environment asked: %q (%v)", first, err)
 	}
 }
