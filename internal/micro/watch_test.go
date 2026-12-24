@@ -105,13 +105,11 @@ func TestPoll_KeepsLastGoodVersionOfBrokenFile(t *testing.T) {
 	}
 }
 
-func TestPoll_DropsRemovedAndNoLongerMatchingFiles(t *testing.T) {
+func TestPoll_DropsRemovedFiles(t *testing.T) {
 	dir := t.TempDir()
 	removed := filepath.Join(dir, "removed.yaml")
-	retyped := filepath.Join(dir, "retyped.json")
 	kept := filepath.Join(dir, "kept.yml")
 	writeFile(t, removed, "one")
-	writeFile(t, retyped, "two")
 	writeFile(t, kept, "three")
 	w := newWatched([]string{dir}, textParser)
 	w.poll()
@@ -120,13 +118,52 @@ func TestPoll_DropsRemovedAndNoLongerMatchingFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, retyped, "other resource")
 	changed, problems := w.poll()
 	if !changed || len(problems) != 0 {
 		t.Fatalf("changed=%v problems=%v", changed, problems)
 	}
 	if diff := cmp.Diff([]string{kept}, w.files()); diff != "" {
 		t.Fatal(diff)
+	}
+}
+
+func TestPoll_KeepsLastGoodVersionOfFileThatStopsMatching(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "retyped.json")
+	writeFile(t, file, "two")
+	w := newWatched([]string{dir}, textParser)
+	w.poll()
+
+	writeFile(t, file, "other resource")
+	changed, problems := w.poll()
+	if changed {
+		t.Fatal("a file that stopped matching was reported as a change")
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0].Error(), file) || !strings.Contains(problems[0].Error(), "resourceType") {
+		t.Fatalf("problems=%v", problems)
+	}
+	if diff := cmp.Diff(map[string]string{file: "two"}, w.good); diff != "" {
+		t.Fatal(diff)
+	}
+
+	writeFile(t, file, "two again")
+	changed, problems = w.poll()
+	if !changed || len(problems) != 0 {
+		t.Fatalf("fixed file: changed=%v problems=%v", changed, problems)
+	}
+	if diff := cmp.Diff(map[string]string{file: "two again"}, w.good); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
+func TestPoll_SkipsFilesThatNeverMatched(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "package.json"), "other resource")
+	w := newWatched([]string{dir}, textParser)
+
+	_, problems := w.poll()
+	if len(problems) != 0 || len(w.good) != 0 {
+		t.Fatalf("problems=%v good=%v", problems, w.good)
 	}
 }
 

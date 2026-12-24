@@ -123,7 +123,9 @@ func TestDataStructureEditsKeepLastValidSchema(t *testing.T) {
 	original := w.good[file]
 	for _, edit := range []string{
 		strings.Replace(clickDataStructure, "version: 1-0-2", "version: 1-0-", 1),
+		strings.Replace(clickDataStructure, "resourceType: data-structure\n", "", 1),
 		strings.Replace(clickDataStructure, "maxLength: 10", "maxLength: nope", 1),
+		strings.Replace(clickDataStructure, "resourceType: data-structure", "resourceType: data-structur", 1),
 	} {
 		writeFile(t, file, edit)
 		changed, problems := w.poll()

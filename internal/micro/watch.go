@@ -57,6 +57,10 @@ func (w *watched[T]) poll() (bool, []error) {
 			continue
 		}
 		value, found, err := w.parse(file)
+		_, loaded := w.good[file]
+		if err == nil && !found && loaded {
+			err = fmt.Errorf("%s: the resourceType is missing or was changed", file)
+		}
 		if current[file].size == 0 {
 			err = fmt.Errorf("%s: the file is empty", file)
 		}
@@ -73,8 +77,6 @@ func (w *watched[T]) poll() (bool, []error) {
 		changed = true
 		if found {
 			w.good[file] = value
-		} else {
-			delete(w.good, file)
 		}
 	}
 
