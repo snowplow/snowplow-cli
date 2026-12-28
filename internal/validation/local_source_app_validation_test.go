@@ -190,7 +190,7 @@ func Test_ValidateSAEntitiesSchemaDeployed(t *testing.T) {
 
 	sdc := &mockSdc{[]string{"iglu:vendor/name/format/1-0-0"}}
 
-	result := ValidateSAEntitiesSchemaDeployed(sdc, sa).ErrorsWithPaths
+	result := ValidateSAEntitiesSchemaDeployed(sdc, sa, nil).ErrorsWithPaths
 
 	expectedOne := "/data/entities/tracked/0/source"
 	expectedTwo := "/data/entities/tracked/1/source"

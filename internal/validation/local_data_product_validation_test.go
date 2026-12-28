@@ -50,11 +50,11 @@ func newValidDPForCompatTesting() model.DataProduct {
 func Test_ValidateDPEventSpecCompatOk(t *testing.T) {
 	dp := newValidDPForCompatTesting()
 
-	cc := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
+	cc := func(event console.CompatCheckable, entities []console.CompatCheckable, _ []map[string]any) (*console.CompatResult, error) {
 		return &console.CompatResult{Status: "compatible"}, nil
 	}
 
-	result := ValidateDPEventSpecCompat(cc, 1, dp)
+	result := ValidateDPEventSpecCompat(cc, 1, dp, nil)
 
 	if len(result.Errors) > 0 || len(result.Warnings) > 0 {
 		t.Fatal("unexpected failures")
@@ -65,7 +65,7 @@ func Test_ValidateDPEventSpecCompatMissingEvent(t *testing.T) {
 	dp := newValidDPForCompatTesting()
 	dp.Data.EventSpecifications[0].Event = model.SchemaRef{}
 
-	result := ValidateDPEventSpecCompat(nil, 1, dp).WarningsWithPaths
+	result := ValidateDPEventSpecCompat(nil, 1, dp, nil).WarningsWithPaths
 
 	expectPath := "/data/eventSpecifications/0"
 	expectValue := []string{"will not run compatibility checks on entities without an event defined"}
@@ -80,7 +80,7 @@ func Test_ValidateDPEventSpecCompatNothingToCheckNoWarning(t *testing.T) {
 	dp.Data.EventSpecifications[0].Event = model.SchemaRef{}
 	dp.Data.EventSpecifications[0].Entities = model.EntitiesDef{}
 
-	result := ValidateDPEventSpecCompat(nil, 1, dp)
+	result := ValidateDPEventSpecCompat(nil, 1, dp, nil)
 
 	if len(result.WarningsWithPaths) != 0 || len(result.ErrorsWithPaths) != 0 {
 		t.Fatalf("unexpected validations %#v", result)
@@ -92,7 +92,7 @@ func Test_ValidateDPEventSpecCompatChecksSpecsAfterOneWithoutEvent(t *testing.T)
 	dp.Data.EventSpecifications[0].Event = model.SchemaRef{}
 	cc := &recordingCompatChecker{}
 
-	ValidateDPEventSpecCompat(cc.check, 2, dp)
+	ValidateDPEventSpecCompat(cc.check, 2, dp, nil)
 
 	wantEvents := map[string]map[string]any{
 		"iglu:vendor/event_b/format/1-0-0": {"is": "event_b"},
@@ -107,7 +107,7 @@ func Test_ValidateDPEventSpecCompatEnrichedEntityWithoutSchemaNotSent(t *testing
 	dp.Data.EventSpecifications[1].Entities.Enriched[0].Schema = map[string]any{}
 	cc := &recordingCompatChecker{}
 
-	ValidateDPEventSpecCompat(cc.check, 2, dp)
+	ValidateDPEventSpecCompat(cc.check, 2, dp, nil)
 
 	sent := cc.entities["iglu:vendor/event_b/format/1-0-0"]
 	if _, ok := sent["iglu:vendor/enriched_b0/format/1-0-0"]; ok {
@@ -121,7 +121,7 @@ func Test_ValidateDPEventSpecCompatEnrichedEntityWithoutSchemaNotSent(t *testing
 func Test_ValidateDPEventSpecCompatFail(t *testing.T) {
 	dp := newValidDPForCompatTesting()
 
-	cc := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
+	cc := func(event console.CompatCheckable, entities []console.CompatCheckable, _ []map[string]any) (*console.CompatResult, error) {
 		return &console.CompatResult{
 			Status: "incompatible",
 			Sources: []console.CompatSource{
@@ -144,7 +144,7 @@ func Test_ValidateDPEventSpecCompatFail(t *testing.T) {
 		}, nil
 	}
 
-	result := ValidateDPEventSpecCompat(cc, 2, dp)
+	result := ValidateDPEventSpecCompat(cc, 2, dp, nil)
 
 	expectedErrorPaths := []string{
 		"/data/eventSpecifications/0/event/schema/key",
@@ -168,7 +168,7 @@ func Test_ValidateDPEventSpecCompatFail(t *testing.T) {
 func Test_ValidateDPEventSpecCompatUnknownSourceSkipped(t *testing.T) {
 	dp := newValidDPForCompatTesting()
 
-	cc := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
+	cc := func(event console.CompatCheckable, entities []console.CompatCheckable, _ []map[string]any) (*console.CompatResult, error) {
 		return &console.CompatResult{
 			Status: "incompatible",
 			Sources: []console.CompatSource{
@@ -194,7 +194,7 @@ func Test_ValidateDPEventSpecCompatUnknownSourceSkipped(t *testing.T) {
 		}, nil
 	}
 
-	result := ValidateDPEventSpecCompat(cc, 1, dp)
+	result := ValidateDPEventSpecCompat(cc, 1, dp, nil)
 
 	expectedErrors := map[string][]string{
 		"/data/eventSpecifications/0/event/schema": {"definition incompatible with source data structure (iglu:vendor/event/format/version)"},
@@ -212,11 +212,11 @@ func Test_ValidateDPEventSpecCompatUnknownSourceSkipped(t *testing.T) {
 func Test_ValidateDPEventSpecCompatCheckerError(t *testing.T) {
 	dp := newValidDPForCompatTesting()
 
-	cc := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
+	cc := func(event console.CompatCheckable, entities []console.CompatCheckable, _ []map[string]any) (*console.CompatResult, error) {
 		return nil, errors.New("boom")
 	}
 
-	result := ValidateDPEventSpecCompat(cc, 1, dp)
+	result := ValidateDPEventSpecCompat(cc, 1, dp, nil)
 
 	expected := []string{"unexpected error checking compatibility: boom"}
 
@@ -274,7 +274,7 @@ type recordingCompatChecker struct {
 	results  map[string][]console.CompatSource
 }
 
-func (r *recordingCompatChecker) check(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
+func (r *recordingCompatChecker) check(event console.CompatCheckable, entities []console.CompatCheckable, _ []map[string]any) (*console.CompatResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -295,7 +295,7 @@ func (r *recordingCompatChecker) check(event console.CompatCheckable, entities [
 func Test_ValidateDPEventSpecCompatSendsEventWithItsEntities(t *testing.T) {
 	cc := &recordingCompatChecker{}
 
-	result := ValidateDPEventSpecCompat(cc.check, 2, newDPForCompatPathTesting())
+	result := ValidateDPEventSpecCompat(cc.check, 2, newDPForCompatPathTesting(), nil)
 
 	wantEvents := map[string]map[string]any{
 		"iglu:vendor/event_a/format/1-0-0": {"is": "event_a"},
@@ -332,7 +332,7 @@ func Test_ValidateDPEventSpecCompatEntitiesWithoutEventNotSent(t *testing.T) {
 	dp.Data.EventSpecifications[1].Event = model.SchemaRef{}
 	cc := &recordingCompatChecker{}
 
-	result := ValidateDPEventSpecCompat(cc.check, 2, dp)
+	result := ValidateDPEventSpecCompat(cc.check, 2, dp, nil)
 
 	wantEvents := map[string]map[string]any{
 		"iglu:vendor/event_a/format/1-0-0": {"is": "event_a"},
@@ -364,7 +364,7 @@ func Test_ValidateDPEventSpecCompatUndecidableIsWarning(t *testing.T) {
 		},
 	}}
 
-	result := ValidateDPEventSpecCompat(cc.check, 2, newDPForCompatPathTesting())
+	result := ValidateDPEventSpecCompat(cc.check, 2, newDPForCompatPathTesting(), nil)
 
 	wantWarnings := map[string][]string{
 		"/data/eventSpecifications/0/event/schema": {
@@ -398,7 +398,7 @@ func Test_ValidateDPEventSpecCompatIncompatiblePaths(t *testing.T) {
 		},
 	}}
 
-	result := ValidateDPEventSpecCompat(cc.check, 2, newDPForCompatPathTesting())
+	result := ValidateDPEventSpecCompat(cc.check, 2, newDPForCompatPathTesting(), nil)
 
 	wantErrors := map[string][]string{
 		"/data/eventSpecifications/0/entities/tracked/0/schema": {
@@ -444,7 +444,7 @@ func Test_ValidateDPEventSpecCompatPropertyResults(t *testing.T) {
 		},
 	}}
 
-	result := ValidateDPEventSpecCompat(cc.check, 2, newDPForCompatPathTesting())
+	result := ValidateDPEventSpecCompat(cc.check, 2, newDPForCompatPathTesting(), nil)
 
 	wantErrors := map[string][]string{
 		"/data/eventSpecifications/1/event/schema/price": {

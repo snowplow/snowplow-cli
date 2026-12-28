@@ -540,26 +540,49 @@ func TestSyncWorkflow_StoppedByUnpublishedLocalDataStructureBeforeWriting(t *tes
 }
 
 func Test_localSourceSchemas(t *testing.T) {
+	rules := map[string]any{"type": "object"}
 	click := map[string]any{"self": "click"}
 	cart := map[string]any{"self": "cart"}
+	user := map[string]any{"self": "user"}
+	referenced := func(uri string, data map[string]any) util.LocalDataStructure {
+		return util.LocalDataStructure{Uri: uri, DataStructure: model.DataStructure{Data: data}}
+	}
 	local := util.LocalDataStructures{
-		"iglu:com.acme/click/jsonschema/1-0-0": {DataStructure: model.DataStructure{Data: click}},
-		"iglu:com.acme/cart/jsonschema/1-0-0":  {DataStructure: model.DataStructure{Data: cart}},
+		"/data/eventSpecifications/2/event/source":               referenced("iglu:com.acme/click/jsonschema/1-0-0", click),
+		"/data/eventSpecifications/2/entities/tracked/0/source":  referenced("iglu:com.acme/cart/jsonschema/1-0-0", cart),
+		"/data/eventSpecifications/2/entities/tracked/1/source":  referenced("iglu:com.acme/geo/jsonschema/1-0-0", map[string]any{"self": "geo"}),
+		"/data/eventSpecifications/2/entities/tracked/3/source":  referenced("iglu:com.acme/cart/jsonschema/1-0-0", cart),
+		"/data/eventSpecifications/2/entities/enriched/0/source": referenced("iglu:com.acme/user/jsonschema/1-0-0", user),
+		"/data/eventSpecifications/2/entities/enriched/1/source": referenced("iglu:com.acme/device/jsonschema/1-0-0", map[string]any{"self": "device"}),
+		"/data/eventSpecifications/3/event/source":               referenced("iglu:com.acme/view/jsonschema/1-0-0", map[string]any{"self": "view"}),
 	}
-	checkable := func(source string) console.CompatCheckable { return console.CompatCheckable{Source: source} }
-
-	got := localSourceSchemas(local, checkable("iglu:com.acme/click/jsonschema/1-0-0"), []console.CompatCheckable{
-		checkable("iglu:com.acme/user/jsonschema/1-0-0"),
-		checkable("iglu:com.acme/cart/jsonschema/1-0-0"),
-		checkable("iglu:com.acme/cart/jsonschema/1-0-1"),
-	})
-	if !reflect.DeepEqual(got, []map[string]any{click, cart}) {
-		t.Errorf("expected the local schemas of the event and the entities, in that order, got %v", got)
+	spec := model.EventSpec{
+		Event: model.SchemaRef{Source: "iglu:com.acme/click/jsonschema/1-0-0", Schema: rules},
+		Entities: model.EntitiesDef{
+			Tracked: []model.SchemaRef{
+				{Source: "iglu:com.acme/cart/jsonschema/1-0-0", Schema: rules},
+				{Source: "iglu:com.acme/geo/jsonschema/1-0-0"},
+				{Source: "iglu:com.acme/other/jsonschema/1-0-0", Schema: rules},
+				{Source: "iglu:com.acme/cart/jsonschema/1-0-0", Schema: rules},
+			},
+			Enriched: []model.SchemaRef{{Source: "iglu:com.acme/user/jsonschema/1-0-0", Schema: rules}, {Source: "iglu:com.acme/device/jsonschema/1-0-0"}},
+		},
 	}
 
-	none := localSourceSchemas(local, checkable("iglu:com.acme/view/jsonschema/1-0-0"), nil)
-	if len(none) != 0 {
-		t.Errorf("expected no schemas for sources that are not local, got %v", none)
+	got := localSourceSchemas(2, spec, local)
+	if !reflect.DeepEqual(got, []map[string]any{click, cart, user}) {
+		t.Errorf("expected each local schema that has rules once, the event first, got %v", got)
+	}
+
+	literal := localSourceSchemas(1, spec, local)
+	if len(literal) != 0 {
+		t.Errorf("expected no schemas for another event specification with the same sources, got %v", literal)
+	}
+
+	spec.Event.Schema = nil
+	withoutEventRules := localSourceSchemas(2, spec, local)
+	if !reflect.DeepEqual(withoutEventRules, []map[string]any{cart, user}) {
+		t.Errorf("expected no schema for an event without rules, got %v", withoutEventRules)
 	}
 }
 
@@ -569,24 +592,63 @@ type deployCheckerInTest struct {
 
 func (d *deployCheckerInTest) IsDSDeployed(uri string) (bool, []string, error) {
 	d.asked = append(d.asked, uri)
-	return false, []string{"1-0-0"}, errors.New("from console")
+	return false, nil, nil
 }
 
-func Test_localFirstDeployChecker(t *testing.T) {
+func Test_ValidateSAEntitiesSchemaDeployed_AsksConsoleOnlyAboutSourcesThatAreNotLocal(t *testing.T) {
+	cart := model.SchemaRef{Source: "iglu:com.acme/cart/jsonschema/1-0-0"}
+	sa := model.SourceApp{Data: model.SourceAppData{Entities: &model.EntitiesDef{
+		Tracked:  []model.SchemaRef{cart, cart},
+		Enriched: []model.SchemaRef{cart, cart},
+	}}}
+	local := util.LocalDataStructures{
+		"/data/entities/tracked/0/source":  {Uri: cart.Source},
+		"/data/entities/enriched/1/source": {Uri: cart.Source},
+	}
 	remote := &deployCheckerInTest{}
-	checker := localFirstDeployChecker{
-		local:   util.LocalDataStructures{"iglu:com.acme/click/jsonschema/1-0-1": {}},
-		console: remote,
+
+	result := ValidateSAEntitiesSchemaDeployed(remote, sa, local)
+
+	want := map[string][]string{
+		"/data/entities/tracked/1/source":  {"could not find deployment of iglu:com.acme/cart/jsonschema/1-0-0"},
+		"/data/entities/enriched/0/source": {"could not find deployment of iglu:com.acme/cart/jsonschema/1-0-0"},
+	}
+	if !reflect.DeepEqual(result.ErrorsWithPaths, want) || len(remote.asked) != 2 {
+		t.Errorf("expected Console to be asked about the two sources written as iglu uris\nwant: %v\ngot:  %v, asked %v", want, result.ErrorsWithPaths, remote.asked)
+	}
+}
+
+func Test_NewDPLookup_ChecksFilesWithLocalDataStructuresEvenWhenUnchanged(t *testing.T) {
+	withIgluUris := strings.NewReplacer(
+		"source:\n          $ref: ../data-structures/checkout.yaml", "source: iglu:com.example/checkout/jsonschema/1-0-1",
+		"source:\n              $ref: ../data-structures/cart.yaml", "source: iglu:com.example/cart/jsonschema/1-0-0",
+	).Replace(unpublishedRefsDataProduct)
+	plan := func(name string) map[string]any {
+		var dp map[string]any
+		err := yaml.Unmarshal([]byte(strings.Replace(withIgluUris, "name: checkout", "name: "+name, 1)), &dp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dp
+	}
+	files := map[string]map[string]any{"/t/local.yaml": plan("local"), "/t/literal.yaml": plan("literal")}
+	checkout := map[string]any{"self": "checkout"}
+	localByFile := map[string]util.LocalDataStructures{
+		"/t/local.yaml": {"/data/eventSpecifications/0/event/source": {Uri: "iglu:com.example/checkout/jsonschema/1-0-1", DataStructure: model.DataStructure{Data: checkout}}},
+	}
+	var sent [][]map[string]any
+	cc := func(event console.CompatCheckable, entities []console.CompatCheckable, sourceSchemas []map[string]any) (*console.CompatResult, error) {
+		sent = append(sent, sourceSchemas)
+		return &console.CompatResult{}, nil
 	}
 
-	found, alternatives, err := checker.IsDSDeployed("iglu:com.acme/click/jsonschema/1-0-1")
-	if !found || alternatives != nil || err != nil || len(remote.asked) != 0 {
-		t.Errorf("expected a local data structure to be found without asking Console, got %v %v %v, asked %v", found, alternatives, err, remote.asked)
+	_, err := NewDPLookup(cc, nil, files, map[string]string{}, false, 1, localByFile)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	found, alternatives, err = checker.IsDSDeployed("iglu:com.acme/click/jsonschema/1-0-2")
-	if found || len(alternatives) != 1 || err == nil || len(remote.asked) != 1 {
-		t.Errorf("expected Console's answer for other sources, got %v %v %v, asked %v", found, alternatives, err, remote.asked)
+	if !reflect.DeepEqual(sent, [][]map[string]any{{checkout}}) {
+		t.Errorf("expected only the unchanged file with a local data structure to be checked, with its schema, got %v", sent)
 	}
 }
 

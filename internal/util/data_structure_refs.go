@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 
@@ -60,16 +61,12 @@ type sourceHolder struct {
 }
 
 type LocalDataStructure struct {
+	Uri           string
 	File          string
 	DataStructure model.DataStructure
 }
 
 type LocalDataStructures map[string]LocalDataStructure
-
-type resolvedDataStructureRef struct {
-	uri   string
-	local LocalDataStructure
-}
 
 func ResolveDataStructureRefs(files map[string]map[string]any, read DataStructureReader) (map[string]LocalDataStructures, DataStructureRefProblems) {
 	read = readingEachFileOnce(read)
@@ -77,6 +74,7 @@ func ResolveDataStructureRefs(files map[string]map[string]any, read DataStructur
 	var problems DataStructureRefProblems
 	for _, file := range slices.Sorted(maps.Keys(files)) {
 		local := LocalDataStructures{}
+		byUri := map[string]LocalDataStructure{}
 		for _, s := range sourceHolders(files[file]) {
 			ref, isRef := s.holder["source"].(map[string]any)
 			if !isRef {
@@ -84,14 +82,14 @@ func ResolveDataStructureRefs(files map[string]map[string]any, read DataStructur
 			}
 			resolved, err := resolveDataStructureRef(file, ref, s.use, read)
 			if err == nil {
-				err = sameFileAsBefore(file, local, resolved)
+				err = sameAsFirst(file, byUri, resolved)
 			}
 			if err != nil {
 				problems = append(problems, DataStructureRefProblem{File: file, Path: s.path, Message: err.Error()})
 				continue
 			}
-			s.holder["source"] = resolved.uri
-			local[resolved.uri] = resolved.local
+			s.holder["source"] = resolved.Uri
+			local[s.path] = resolved
 		}
 		if len(local) > 0 {
 			localByFile[file] = local
@@ -100,16 +98,20 @@ func ResolveDataStructureRefs(files map[string]map[string]any, read DataStructur
 	return localByFile, problems
 }
 
-func sameFileAsBefore(file string, local LocalDataStructures, resolved resolvedDataStructureRef) error {
-	before, seen := local[resolved.uri]
-	if !seen || before.File == resolved.local.File {
+func sameAsFirst(file string, byUri map[string]LocalDataStructure, resolved LocalDataStructure) error {
+	first, seen := byUri[resolved.Uri]
+	if !seen {
+		byUri[resolved.Uri] = resolved
 		return nil
 	}
-	other, err := filepath.Rel(filepath.Dir(file), before.File)
-	if err != nil {
-		other = before.File
+	if reflect.DeepEqual(first.DataStructure, resolved.DataStructure) {
+		return nil
 	}
-	return fmt.Errorf("%s is %s, the same as %s", filepath.Base(resolved.local.File), resolved.uri, other)
+	other, err := filepath.Rel(filepath.Dir(file), first.File)
+	if err != nil {
+		other = first.File
+	}
+	return fmt.Errorf("%s is %s, the same as %s, but they differ", filepath.Base(resolved.File), resolved.Uri, other)
 }
 
 type dataStructureRead struct {
@@ -165,39 +167,39 @@ func entitySourceHolders(entities any, path string) []sourceHolder {
 	return holders
 }
 
-func resolveDataStructureRef(file string, ref map[string]any, use schemaUse, read DataStructureReader) (resolvedDataStructureRef, error) {
+func resolveDataStructureRef(file string, ref map[string]any, use schemaUse, read DataStructureReader) (LocalDataStructure, error) {
 	target, ok := ref["$ref"].(string)
 	if !ok || target == "" || len(ref) != 1 {
-		return resolvedDataStructureRef{}, errors.New("a source is an iglu uri or a single `$ref` to a data structure file")
+		return LocalDataStructure{}, errors.New("a source is an iglu uri or a single `$ref` to a data structure file")
 	}
 	if filepath.IsAbs(target) {
-		return resolvedDataStructureRef{}, fmt.Errorf("%s is an absolute path, a `$ref` is relative to the file it is in", target)
+		return LocalDataStructure{}, fmt.Errorf("%s is an absolute path, a `$ref` is relative to the file it is in", target)
 	}
 
 	path := filepath.Join(filepath.Dir(file), target)
 	ds, err := read(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return resolvedDataStructureRef{}, fmt.Errorf("data structure file %s not found", target)
+		return LocalDataStructure{}, fmt.Errorf("data structure file %s not found", target)
 	}
 	if err != nil {
-		return resolvedDataStructureRef{}, fmt.Errorf("could not read data structure file %s: %w", target, err)
+		return LocalDataStructure{}, fmt.Errorf("could not read data structure file %s: %w", target, err)
 	}
 	if ds.ResourceType != DataStructureResourceType {
-		return resolvedDataStructureRef{}, fmt.Errorf("%s is not a data structure file", target)
+		return LocalDataStructure{}, fmt.Errorf("%s is not a data structure file", target)
 	}
 
 	data, err := ds.ParseData()
 	if err != nil {
-		return resolvedDataStructureRef{}, fmt.Errorf("could not read data structure file %s: %w", target, err)
+		return LocalDataStructure{}, fmt.Errorf("could not read data structure file %s: %w", target, err)
 	}
 	self := data.Self
 	uri := fmt.Sprintf("iglu:%s/%s/%s/%s", self.Vendor, self.Name, self.Format, self.Version)
 	if !IsIgluUri(uri) {
-		return resolvedDataStructureRef{}, fmt.Errorf("%s has no valid vendor, name, format or version in `self`", target)
+		return LocalDataStructure{}, fmt.Errorf("%s has no valid vendor, name, format or version in `self`", target)
 	}
 	if ds.Meta.SchemaType != string(use) {
-		return resolvedDataStructureRef{}, fmt.Errorf("%s has schemaType %q, but it is used as an %s", target, ds.Meta.SchemaType, use)
+		return LocalDataStructure{}, fmt.Errorf("%s has schemaType %q, but it is used as an %s", target, ds.Meta.SchemaType, use)
 	}
 
-	return resolvedDataStructureRef{uri: uri, local: LocalDataStructure{File: path, DataStructure: *ds}}, nil
+	return LocalDataStructure{Uri: uri, File: path, DataStructure: *ds}, nil
 }

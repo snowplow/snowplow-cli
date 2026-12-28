@@ -21,6 +21,7 @@ import (
 	"github.com/snowplow/snowplow-cli/internal/console"
 	"github.com/snowplow/snowplow-cli/internal/logging"
 	"github.com/snowplow/snowplow-cli/internal/model"
+	"github.com/snowplow/snowplow-cli/internal/util"
 )
 
 type DPLookup struct {
@@ -63,14 +64,7 @@ func (v *DPValidations) concat(r DPValidations) {
 	}
 }
 
-type fileCheckers func(file string) (console.CompatChecker, console.SchemaDeployChecker)
-
-func NewDPLookup(cc console.CompatChecker, sdc console.SchemaDeployChecker, dp map[string]map[string]any, changedIdToFile map[string]string, validateAll bool, concurrency int) (*DPLookup, error) {
-	sameForEveryFile := func(string) (console.CompatChecker, console.SchemaDeployChecker) { return cc, sdc }
-	return newDPLookup(sameForEveryFile, dp, changedIdToFile, validateAll, concurrency)
-}
-
-func newDPLookup(checkers fileCheckers, dp map[string]map[string]any, changedIdToFile map[string]string, validateAll bool, concurrency int) (*DPLookup, error) {
+func NewDPLookup(cc console.CompatChecker, sdc console.SchemaDeployChecker, dp map[string]map[string]any, changedIdToFile map[string]string, validateAll bool, concurrency int, localByFile map[string]util.LocalDataStructures) (*DPLookup, error) {
 	result := &DPLookup{
 		DataProducts: map[string]model.DataProduct{},
 		SourceApps:   map[string]model.SourceApp{},
@@ -90,12 +84,12 @@ func newDPLookup(checkers fileCheckers, dp map[string]map[string]any, changedIdT
 			continue
 		}
 
-		cc, sdc := checkers(f)
+		local := localByFile[f]
 		switch resourceType {
 		case "data-product":
-			result.Validations[f] = result.addDataProductAndValidateShapeAndCompat(cc, concurrency, f, maybeDp, validateAll || changedFiles[f])
+			result.Validations[f] = result.addDataProductAndValidateShapeAndCompat(cc, concurrency, f, maybeDp, local, validateAll || changedFiles[f] || len(local) > 0)
 		case "source-application":
-			result.Validations[f] = result.addSourceAppAndValidate(sdc, f, maybeDp)
+			result.Validations[f] = result.addSourceAppAndValidate(sdc, f, maybeDp, local)
 		default:
 			result.Validations[f] = DPValidations{Debug: []string{fmt.Sprintf("ignoring, unknown resourceType: %s", resourceType)}}
 		}
@@ -209,7 +203,7 @@ func (lookup *DPLookup) ValidationErrorCount() int {
 	return count
 }
 
-func (lookup *DPLookup) addDataProductAndValidateShapeAndCompat(cc console.CompatChecker, concurrency int, f string, maybeDp map[string]any, checkCompat bool) DPValidations {
+func (lookup *DPLookup) addDataProductAndValidateShapeAndCompat(cc console.CompatChecker, concurrency int, f string, maybeDp map[string]any, local util.LocalDataStructures, checkCompat bool) DPValidations {
 	dataProduct, v, shapeOk := lookup.addDataProductAndValidateShape(f, maybeDp)
 	if !shapeOk || cc == nil {
 		return v
@@ -218,7 +212,7 @@ func (lookup *DPLookup) addDataProductAndValidateShapeAndCompat(cc console.Compa
 		v.Debug = append(v.Debug, fmt.Sprintf("skipping compatibility check for %s, since it was not changed, use --full to include it in validation", f))
 		return v
 	}
-	v.concat(ValidateDPEventSpecCompat(cc, concurrency, dataProduct))
+	v.concat(ValidateDPEventSpecCompat(cc, concurrency, dataProduct, local))
 	return v
 }
 
@@ -238,7 +232,7 @@ func (lookup *DPLookup) addDataProductAndValidateShape(f string, maybeDp map[str
 	return dp, v, shapeOk
 }
 
-func (lookup *DPLookup) addSourceAppAndValidate(sdc console.SchemaDeployChecker, f string, maybeSa map[string]any) DPValidations {
+func (lookup *DPLookup) addSourceAppAndValidate(sdc console.SchemaDeployChecker, f string, maybeSa map[string]any, local util.LocalDataStructures) DPValidations {
 	v := DPValidations{}
 
 	var sa model.SourceApp
@@ -252,7 +246,7 @@ func (lookup *DPLookup) addSourceAppAndValidate(sdc console.SchemaDeployChecker,
 	v.concat(shapeValidations)
 	v.concat(ValidateSAEntitiesCardinalities(sa))
 	if shapeOk && sdc != nil {
-		v.concat(ValidateSAEntitiesSchemaDeployed(sdc, sa))
+		v.concat(ValidateSAEntitiesSchemaDeployed(sdc, sa, local))
 	}
 
 	return v

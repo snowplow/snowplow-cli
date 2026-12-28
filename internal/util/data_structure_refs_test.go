@@ -146,24 +146,27 @@ func Test_ResolveDataStructureRefs_ReplacesRefsWithIgluUris(t *testing.T) {
 	clickFile := filepath.Join(dir, "data-structures", "com.acme", "click.yaml")
 	userFile := filepath.Join(dir, "data-structures", "com.acme", "user.yaml")
 	productFile := filepath.Join(dir, "data-structures", "com.acme", "product.json")
+	click := "iglu:com.acme/click/jsonschema/1-0-2 " + clickFile
+	user := "iglu:com.acme/user/jsonschema/1-1-0 " + userFile
+	product := "iglu:com.acme/product/jsonschema/2-0-0 " + productFile
 	wantLocal := map[string]map[string]string{
 		dpFile: {
-			"iglu:com.acme/click/jsonschema/1-0-2":   clickFile,
-			"iglu:com.acme/product/jsonschema/2-0-0": productFile,
-			"iglu:com.acme/user/jsonschema/1-1-0":    userFile,
+			"/data/eventSpecifications/0/event/source":               click,
+			"/data/eventSpecifications/0/entities/tracked/0/source":  product,
+			"/data/eventSpecifications/0/entities/enriched/0/source": user,
 		},
 		saFile: {
-			"iglu:com.acme/product/jsonschema/2-0-0": productFile,
-			"iglu:com.acme/user/jsonschema/1-1-0":    userFile,
+			"/data/entities/tracked/0/source":  user,
+			"/data/entities/enriched/0/source": product,
 		},
 	}
 	gotLocal := map[string]map[string]string{}
 	for file, local := range localByFile {
 		gotLocal[file] = map[string]string{}
-		for uri, referenced := range local {
-			gotLocal[file][uri] = referenced.File
+		for path, referenced := range local {
+			gotLocal[file][path] = referenced.Uri + " " + referenced.File
 			if referenced.DataStructure.Data["type"] != "object" || referenced.DataStructure.Data["$schema"] == nil || referenced.DataStructure.Meta.SchemaType == "" {
-				t.Errorf("expected the whole data structure of the file for %s, got %v", uri, referenced.DataStructure)
+				t.Errorf("expected the whole data structure of the file for %s, got %v", path, referenced.DataStructure)
 			}
 		}
 	}
@@ -328,8 +331,8 @@ data:
 	}
 	localByFile, problems := ResolveDataStructureRefs(files, ReadDataStructureFile)
 
-	_, resolvedIsLocal := localByFile[first]["iglu:com.acme/click/jsonschema/1-0-0"]
-	if len(localByFile) != 1 || len(localByFile[first]) != 1 || !resolvedIsLocal {
+	resolved := localByFile[first]["/data/eventSpecifications/1/event/source"]
+	if len(localByFile) != 1 || len(localByFile[first]) != 1 || resolved.Uri != "iglu:com.acme/click/jsonschema/1-0-0" {
 		t.Errorf("expected only the resolved data structure to be local, and only to the file that references it, got %v", localByFile)
 	}
 	want := DataStructureRefProblems{
@@ -376,15 +379,25 @@ func Test_ResolveDataStructureRefs_ReadsEachFileOnce(t *testing.T) {
 	}
 }
 
-func Test_ResolveDataStructureRefs_ReportsTwoFilesWithTheSameSchemaKeyInOneFile(t *testing.T) {
+func Test_ResolveDataStructureRefs_ReportsFilesWithTheSameSchemaKeyThatDiffer(t *testing.T) {
 	dir := t.TempDir()
-	writeInTest(t, filepath.Join(dir, "ds", "click.yaml"), dataStructureInTest("event", "click", "1-0-0"))
-	writeInTest(t, filepath.Join(dir, "ds", "copy.yaml"), dataStructureInTest("event", "click", "1-0-0"))
-	spec := "resourceType: data-product\ndata:\n  eventSpecifications:\n    - event:\n        source: {$ref: %s}\n    - event:\n        source: {$ref: %s}\n    - event:\n        source: {$ref: %s}\n"
-	both := filepath.Join(dir, "tracking", "both.yaml")
-	writeInTest(t, both, fmt.Sprintf(spec, "../ds/click.yaml", "../ds/./click.yaml", "../ds/copy.yaml"))
-	onlyCopy := filepath.Join(dir, "tracking", "only-copy.yaml")
-	writeInTest(t, onlyCopy, fmt.Sprintf(spec, "../ds/copy.yaml", "../ds/copy.yaml", "../ds/copy.yaml"))
+	click := dataStructureInTest("event", "click", "1-0-0")
+	writeInTest(t, filepath.Join(dir, "ds", "click.yaml"), click)
+	writeInTest(t, filepath.Join(dir, "ds", "copy.yaml"), click)
+	writeInTest(t, filepath.Join(dir, "ds", "other.yaml"), strings.Replace(click, "properties: {}", "properties: {label: {type: string}}", 1))
+	writeInTest(t, filepath.Join(dir, "ds", "hidden.yaml"), strings.Replace(click, "hidden: false", "hidden: true", 1))
+	if err := os.Symlink("click.yaml", filepath.Join(dir, "ds", "link.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	var spec strings.Builder
+	spec.WriteString("resourceType: data-product\ndata:\n  eventSpecifications:\n")
+	for _, ref := range []string{"../ds/click.yaml", "../ds/./click.yaml", "../ds/link.yaml", "../ds/copy.yaml", "../ds/other.yaml", "../ds/hidden.yaml"} {
+		fmt.Fprintf(&spec, "    - event:\n        source: {$ref: %s}\n", ref)
+	}
+	all := filepath.Join(dir, "tracking", "all.yaml")
+	writeInTest(t, all, spec.String())
+	onlyOther := filepath.Join(dir, "tracking", "only-other.yaml")
+	writeInTest(t, onlyOther, "resourceType: data-product\ndata:\n  eventSpecifications:\n    - event:\n        source: {$ref: ../ds/other.yaml}\n")
 
 	files, err := MaybeResourcesfromPaths([]string{filepath.Join(dir, "tracking")})
 	if err != nil {
@@ -393,16 +406,17 @@ func Test_ResolveDataStructureRefs_ReportsTwoFilesWithTheSameSchemaKeyInOneFile(
 	localByFile, problems := ResolveDataStructureRefs(files, ReadDataStructureFile)
 
 	want := DataStructureRefProblems{
-		{File: both, Path: "/data/eventSpecifications/2/event/source", Message: "copy.yaml is iglu:com.acme/click/jsonschema/1-0-0, the same as ../ds/click.yaml"},
+		{File: all, Path: "/data/eventSpecifications/4/event/source", Message: "other.yaml is iglu:com.acme/click/jsonschema/1-0-0, the same as ../ds/click.yaml, but they differ"},
+		{File: all, Path: "/data/eventSpecifications/5/event/source", Message: "hidden.yaml is iglu:com.acme/click/jsonschema/1-0-0, the same as ../ds/click.yaml, but they differ"},
 	}
 	if !reflect.DeepEqual(problems, want) {
 		t.Errorf("unexpected problems\nwant: %v\ngot:  %v", want, problems)
 	}
-	if localByFile[both]["iglu:com.acme/click/jsonschema/1-0-0"].File != filepath.Join(dir, "ds", "click.yaml") {
-		t.Errorf("expected the first file to stay the local data structure, got %v", localByFile[both])
+	if len(localByFile[all]) != 4 {
+		t.Errorf("expected the same file, a link to it and an identical copy to be accepted, got %v", localByFile[all])
 	}
-	if localByFile[onlyCopy]["iglu:com.acme/click/jsonschema/1-0-0"].File != filepath.Join(dir, "ds", "copy.yaml") {
-		t.Errorf("expected another file to keep its own reference, got %v", localByFile[onlyCopy])
+	if localByFile[onlyOther]["/data/eventSpecifications/0/event/source"].File != filepath.Join(dir, "ds", "other.yaml") {
+		t.Errorf("expected another file to keep its own reference, got %v", localByFile[onlyOther])
 	}
 }
 

@@ -203,7 +203,7 @@ type CompatCheckable struct {
 	Schema map[string]any `json:"schema"`
 }
 
-type CompatChecker = func(event CompatCheckable, entities []CompatCheckable) (*CompatResult, error)
+type CompatChecker = func(event CompatCheckable, entities []CompatCheckable, sourceSchemas []map[string]any) (*CompatResult, error)
 
 func CompatCheck(cnx context.Context, client *ApiClient, event CompatCheckable, entities []CompatCheckable, sourceSchemas []map[string]any) (*CompatResult, error) {
 	realArgs := map[string]any{

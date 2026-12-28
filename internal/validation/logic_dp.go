@@ -33,15 +33,11 @@ func Validate(ctx context.Context, c *console.ApiClient, files map[string]map[st
 		return err
 	}
 
-	checkers := func(file string) (console.CompatChecker, console.SchemaDeployChecker) {
-		local := localByFile[file]
-		compatChecker := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
-			return console.CompatCheck(ctx, c, event, entities, localSourceSchemas(local, event, entities))
-		}
-		return compatChecker, localFirstDeployChecker{local: local, console: schemaResolver}
+	compatChecker := func(event console.CompatCheckable, entities []console.CompatCheckable, sourceSchemas []map[string]any) (*console.CompatResult, error) {
+		return console.CompatCheck(ctx, c, event, entities, sourceSchemas)
 	}
 
-	lookup, err := newDPLookup(checkers, files, changedIdToFile, validateAll, concurrency)
+	lookup, err := NewDPLookup(compatChecker, schemaResolver, files, changedIdToFile, validateAll, concurrency, localByFile)
 	if err != nil {
 		return err
 	}
@@ -68,7 +64,7 @@ func ValidateLocal(ctx context.Context, files map[string]map[string]any, searchP
 		possibleFiles = append(possibleFiles, n)
 	}
 
-	lookup, err := NewDPLookup(nil, nil, files, map[string]string{}, false, 1)
+	lookup, err := NewDPLookup(nil, nil, files, map[string]string{}, false, 1, nil)
 	if err != nil {
 		return err
 	}
@@ -106,28 +102,6 @@ func (lookup *DPLookup) report(ctx context.Context, basePath string, ghOut bool)
 	}
 
 	return nil
-}
-
-type localFirstDeployChecker struct {
-	local   util.LocalDataStructures
-	console console.SchemaDeployChecker
-}
-
-func (c localFirstDeployChecker) IsDSDeployed(uri string) (bool, []string, error) {
-	if _, isLocal := c.local[uri]; isLocal {
-		return true, nil, nil
-	}
-	return c.console.IsDSDeployed(uri)
-}
-
-func localSourceSchemas(local util.LocalDataStructures, event console.CompatCheckable, entities []console.CompatCheckable) []map[string]any {
-	var schemas []map[string]any
-	for _, checkable := range append([]console.CompatCheckable{event}, entities...) {
-		if referenced, isLocal := local[checkable.Source]; isLocal {
-			schemas = append(schemas, referenced.DataStructure.Data)
-		}
-	}
-	return schemas
 }
 
 func ReadResourcesResolvingDataStructureRefs(ctx context.Context, paths []string, basePath string, ghOut bool) (map[string]map[string]any, map[string]util.LocalDataStructures, error) {
