@@ -11,12 +11,13 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package util
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 
@@ -104,7 +105,11 @@ func sameAsFirst(file string, byUri map[string]LocalDataStructure, resolved Loca
 		byUri[resolved.Uri] = resolved
 		return nil
 	}
-	if reflect.DeepEqual(first.DataStructure, resolved.DataStructure) {
+	same, err := SameDataStructure(first.DataStructure, resolved.DataStructure)
+	if err != nil {
+		return err
+	}
+	if same {
 		return nil
 	}
 	other, err := filepath.Rel(filepath.Dir(file), first.File)
@@ -112,6 +117,18 @@ func sameAsFirst(file string, byUri map[string]LocalDataStructure, resolved Loca
 		other = first.File
 	}
 	return fmt.Errorf("%s is %s, the same as %s, but they differ", filepath.Base(resolved.File), resolved.Uri, other)
+}
+
+func SameDataStructure(one model.DataStructure, other model.DataStructure) (bool, error) {
+	oneJson, err := json.Marshal(one)
+	if err != nil {
+		return false, err
+	}
+	otherJson, err := json.Marshal(other)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(oneJson, otherJson), nil
 }
 
 type dataStructureRead struct {

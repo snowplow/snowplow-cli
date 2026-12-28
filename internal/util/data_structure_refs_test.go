@@ -384,6 +384,9 @@ func Test_ResolveDataStructureRefs_ReportsFilesWithTheSameSchemaKeyThatDiffer(t 
 	click := dataStructureInTest("event", "click", "1-0-0")
 	writeInTest(t, filepath.Join(dir, "ds", "click.yaml"), click)
 	writeInTest(t, filepath.Join(dir, "ds", "copy.yaml"), click)
+	limited := strings.Replace(click, "properties: {}", "properties: {count: {type: number, maximum: 5}}", 1)
+	writeInTest(t, filepath.Join(dir, "ds", "limited.yaml"), strings.Replace(limited, "name: click", "name: limited", 1))
+	writeInTest(t, filepath.Join(dir, "ds", "limited-copy.yaml"), strings.Replace(strings.Replace(limited, "maximum: 5", "maximum: 5.0", 1), "name: click", "name: limited", 1))
 	writeInTest(t, filepath.Join(dir, "ds", "other.yaml"), strings.Replace(click, "properties: {}", "properties: {label: {type: string}}", 1))
 	writeInTest(t, filepath.Join(dir, "ds", "hidden.yaml"), strings.Replace(click, "hidden: false", "hidden: true", 1))
 	if err := os.Symlink("click.yaml", filepath.Join(dir, "ds", "link.yaml")); err != nil {
@@ -391,7 +394,7 @@ func Test_ResolveDataStructureRefs_ReportsFilesWithTheSameSchemaKeyThatDiffer(t 
 	}
 	var spec strings.Builder
 	spec.WriteString("resourceType: data-product\ndata:\n  eventSpecifications:\n")
-	for _, ref := range []string{"../ds/click.yaml", "../ds/./click.yaml", "../ds/link.yaml", "../ds/copy.yaml", "../ds/other.yaml", "../ds/hidden.yaml"} {
+	for _, ref := range []string{"../ds/click.yaml", "../ds/./click.yaml", "../ds/link.yaml", "../ds/copy.yaml", "../ds/other.yaml", "../ds/hidden.yaml", "../ds/limited.yaml", "../ds/limited-copy.yaml"} {
 		fmt.Fprintf(&spec, "    - event:\n        source: {$ref: %s}\n", ref)
 	}
 	all := filepath.Join(dir, "tracking", "all.yaml")
@@ -412,8 +415,8 @@ func Test_ResolveDataStructureRefs_ReportsFilesWithTheSameSchemaKeyThatDiffer(t 
 	if !reflect.DeepEqual(problems, want) {
 		t.Errorf("unexpected problems\nwant: %v\ngot:  %v", want, problems)
 	}
-	if len(localByFile[all]) != 4 {
-		t.Errorf("expected the same file, a link to it and an identical copy to be accepted, got %v", localByFile[all])
+	if len(localByFile[all]) != 6 {
+		t.Errorf("expected the same file, a link to it, an identical copy and a copy with the same numbers written differently to be accepted, got %v", localByFile[all])
 	}
 	if localByFile[onlyOther]["/data/eventSpecifications/0/event/source"].File != filepath.Join(dir, "ds", "other.yaml") {
 		t.Errorf("expected another file to keep its own reference, got %v", localByFile[onlyOther])
