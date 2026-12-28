@@ -20,9 +20,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var receiveCmd = &cobra.Command{
-	Use:   "receive",
-	Short: "Receive events in a local Snowplow Micro that follows your local files",
+var sandboxStartCmd = &cobra.Command{
+	Use:   "start",
+	Short: "Start a sandbox that receives events and follows your local files",
 	Long: `Start Snowplow Micro in Docker and validate the events it receives against the
 data structures and tracking plans on disk.
 
@@ -34,9 +34,9 @@ Each received event is logged with the event specifications it matches. Events t
 validation are logged with the reason. The Micro UI shows the full events.
 
 Requires Docker. Stop with Ctrl+C.`,
-	Example: `  $ snowplow-cli events receive
-  $ snowplow-cli events receive --port 9191
-  $ snowplow-cli events receive --data-structures ./schemas --data-products ./tracking-plans
+	Example: `  $ snowplow-cli events sandbox start
+  $ snowplow-cli events sandbox start --port 9191
+  $ snowplow-cli events sandbox start --data-structures ./schemas --data-products ./tracking-plans
   $ snowplow-cli events send --collector localhost:9090 --protocol http --schema iglu:com.example/click/jsonschema/1-0-0 --json '{"label":"buy"}'`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
@@ -71,7 +71,7 @@ Requires Docker. Stop with Ctrl+C.`,
 }
 
 func init() {
-	f := receiveCmd.Flags()
+	f := sandboxStartCmd.Flags()
 	f.Int("port", 9090, "Local port for the Micro collector and UI")
 	f.String("image", micro.DefaultImage, "Snowplow Micro Docker image")
 	f.StringArray("data-structures", []string{util.DataStructuresFolder}, "Directory with data structures, can be repeated")

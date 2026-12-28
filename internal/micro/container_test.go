@@ -154,13 +154,13 @@ func TestClear_RefusesContainersItMustNotRemove(t *testing.T) {
 	newcomer := container{port: 9191, owner: owner{feedHost: host, feedPort: "1", session: "other"}}
 
 	err = newcomer.clear(t.Context(), leftover{id: "abc", label: running.label()})
-	if err == nil || err.Error() != "another events receive is already running on port 9191" {
+	if err == nil || err.Error() != "another events sandbox is already running on port 9191" {
 		t.Fatalf("live owner: err=%v", err)
 	}
 
 	for _, label := range []string{"", "a-label-without-a-port"} {
 		err = newcomer.clear(t.Context(), leftover{id: "abc", label: label})
-		if err == nil || !strings.Contains(err.Error(), "snowplow-cli-micro-9191 exists and was not started by events receive") {
+		if err == nil || !strings.Contains(err.Error(), "snowplow-cli-micro-9191 exists and was not started by events sandbox start") {
 			t.Fatalf("label %q: err=%v", label, err)
 		}
 	}

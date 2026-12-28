@@ -135,13 +135,13 @@ func (c container) leftover(ctx context.Context) (leftover, bool) {
 func (c container) clear(ctx context.Context, found leftover) error {
 	probe, ours := c.owner.probeOf(found.label)
 	if !ours {
-		return fmt.Errorf("a container named %s exists and was not started by events receive, remove it or use another port", c.name())
+		return fmt.Errorf("a container named %s exists and was not started by events sandbox start, remove it or use another port", c.name())
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
 	if responds(ctx, probe, http.StatusNoContent) {
-		return fmt.Errorf("another events receive is already running on port %d", c.port)
+		return fmt.Errorf("another events sandbox is already running on port %d", c.port)
 	}
 	slog.Debug("removing the Micro container left by an earlier run", "container", c.name())
 	return forceRemove(ctx, found.id)
