@@ -216,12 +216,17 @@
                       "properties": { "type": { "enum": ["add_to_cart"] } },
                       "required": ["type"]
                     }
+                  },
+                  {
+                    "source": {
+                      "$ref": "../data-structures/com.example/add_to_cart.yaml"
+                    }
                   }
                 ],
                 "properties": {
                   "source": {
-                    "description": "The event schema that this event specification should validate against.\n\nIt must take the form of an iglu uri `iglu:vendor/name/format/version` see: https://docs.snowplow.io/docs/api-reference/iglu/common-architecture/self-describing-jsons",
-                    "$ref": "#/$defs/igluUri"
+                    "description": "The event schema that this event specification should validate against.\n\nEither an iglu uri of the form `iglu:vendor/name/format/version`, see: https://docs.snowplow.io/docs/api-reference/iglu/common-architecture/self-describing-jsons\n\nOr a reference to a local data structure file relative to this file, for example `$ref: ../data-structures/com.example/add_to_cart.yaml`. The version is then taken from that file.",
+                    "$ref": "#/$defs/source"
                   },
                   "comment": {
                     "description": "Never to be used. Triggers or schema narrowing must be used instead.",
@@ -259,8 +264,8 @@
                       "required": ["source"],
                       "properties": {
                         "source": {
-                          "description": "The schema that this entity should validate against.\n\nIt must take the form of an iglu uri `iglu:vendor/name/format/version` see: https://docs.snowplow.io/docs/api-reference/iglu/common-architecture/self-describing-jsons",
-                          "$ref": "#/$defs/igluUri"
+                          "description": "The schema that this entity should validate against.\n\nEither an iglu uri of the form `iglu:vendor/name/format/version`, see: https://docs.snowplow.io/docs/api-reference/iglu/common-architecture/self-describing-jsons\n\nOr a reference to a local data structure file relative to this file, for example `$ref: ../data-structures/com.example/product.yaml`. The version is then taken from that file.",
+                          "$ref": "#/$defs/source"
                         },
                         "comment": {
                           "description": "Never to be used. Triggers or schema narrowing must be used instead.",
@@ -289,8 +294,8 @@
                       "required": ["source"],
                       "properties": {
                         "source": {
-                          "description": "The schema that this entity should validate against.\n\nIt must take the form of an iglu uri `iglu:vendor/name/format/version` see: https://docs.snowplow.io/docs/api-reference/iglu/common-architecture/self-describing-jsons",
-                          "$ref": "#/$defs/igluUri"
+                          "description": "The schema that this entity should validate against.\n\nEither an iglu uri of the form `iglu:vendor/name/format/version`, see: https://docs.snowplow.io/docs/api-reference/iglu/common-architecture/self-describing-jsons\n\nOr a reference to a local data structure file relative to this file, for example `$ref: ../data-structures/com.example/product.yaml`. The version is then taken from that file.",
+                          "$ref": "#/$defs/source"
                         },
                         "comment": {
                           "description": "Never to be used. Triggers or schema narrowing must be used instead.",
@@ -319,9 +324,14 @@
     }
   },
   "$defs": {
-    "igluUri": {
-      "type": "string",
-      "pattern": "^iglu:[a-zA-Z0-9-_.]+/[a-zA-Z0-9-_]+/[a-zA-Z0-9-_]+/[0-9]+-[0-9]+-[0-9]+$"
+    "source": {
+      "type": ["string", "object"],
+      "pattern": "^iglu:[a-zA-Z0-9-_.]+/[a-zA-Z0-9-_]+/[a-zA-Z0-9-_]+/[0-9]+-[0-9]+-[0-9]+$",
+      "additionalProperties": false,
+      "required": ["$ref"],
+      "properties": {
+        "$ref": { "type": "string", "minLength": 1 }
+      }
     },
     "schema": {
       "allOf": [

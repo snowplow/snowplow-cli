@@ -12,6 +12,7 @@ package util
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -298,5 +299,108 @@ func Test_MaybeResourcesAtMergeBase_UnreadableFile(t *testing.T) {
 	}
 	if res != nil {
 		t.Errorf("expected no resources next to an error, got: %v", res)
+	}
+}
+
+const dataProductWithRefAtBaseInTest = `resourceType: data-product
+data:
+  eventSpecifications:
+    - event:
+        source:
+          $ref: %s
+`
+
+func Test_MaybeResourcesAtMergeBase_ResolvesDataStructureRefsAtBase(t *testing.T) {
+	isolateGitInTest(t)
+	repo := t.TempDir()
+	gitInTest(t, repo, "init", "-q", "-b", "main")
+	dsFile := filepath.Join(repo, "data-structures", "com.acme", "click.yaml")
+	writeInTest(t, dsFile, dataStructureInTest("event", "click", "1-0-0"))
+	writeInTest(t, filepath.Join(repo, "data-structures", "com.acme", "view.json"), strings.Replace(productDataStructureJsonInTest, `"entity"`, `"event"`, 1))
+	if err := os.Symlink("click.yaml", filepath.Join(repo, "data-structures", "com.acme", "linked.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	writeInTest(t, filepath.Join(repo, "tracking", "plain.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../data-structures/com.acme/click.yaml"))
+	writeInTest(t, filepath.Join(repo, "tracking", "json.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../data-structures/com.acme/view.json"))
+	writeInTest(t, filepath.Join(repo, "tracking", "linked.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../data-structures/com.acme/linked.yaml"))
+	writeInTest(t, filepath.Join(repo, "..shared", "user.yaml"), dataStructureInTest("event", "user", "3-0-0"))
+	writeInTest(t, filepath.Join(repo, "tracking", "dotdot.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../..shared/user.yaml"))
+	gitInTest(t, repo, "add", ".")
+	gitInTest(t, repo, "commit", "-q", "-m", "base")
+	gitInTest(t, repo, "checkout", "-q", "-b", "feature")
+	writeInTest(t, dsFile, dataStructureInTest("event", "click", "1-0-1"))
+	gitInTest(t, repo, "commit", "-q", "-am", "bump the data structure")
+
+	res, err := MaybeResourcesAtMergeBase(context.Background(), repo, "main", []string{filepath.Join(repo, "tracking")})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	realRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, name := range []string{"plain.yaml", "json.yaml", "linked.yaml", "dotdot.yaml"} {
+		got[name] = sourceAtInTest(t, res[filepath.Join(realRepo, "tracking", name)], "data", "eventSpecifications", 0, "event")
+	}
+	want := map[string]any{
+		"plain.yaml":  "iglu:com.acme/click/jsonschema/1-0-0",
+		"json.yaml":   "iglu:com.acme/product/jsonschema/2-0-0",
+		"linked.yaml": "iglu:com.acme/click/jsonschema/1-0-0",
+		"dotdot.yaml": "iglu:com.acme/user/jsonschema/3-0-0",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("expected the versions at the merge base\nwant: %v\ngot:  %v", want, got)
+	}
+}
+
+func Test_MaybeResourcesAtMergeBase_ReportsRefsItCannotResolveAtBase(t *testing.T) {
+	cases := []struct {
+		name    string
+		ref     string
+		message string
+	}{
+		{"added after the base", "../data-structures/later.yaml", "data structure file ../data-structures/later.yaml not found"},
+		{"a folder", "../data-structures", "data structure file ../data-structures not found"},
+		{"a link to nowhere", "../data-structures/dangling.yaml", "data structure file ../data-structures/dangling.yaml not found"},
+		{"outside the repository", "../../outside.yaml", "could not read data structure file ../../outside.yaml: path "},
+		{"the folder above the repository", "../..", "is outside the git repository"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			isolateGitInTest(t)
+			repo := t.TempDir()
+			gitInTest(t, repo, "init", "-q", "-b", "main")
+			writeInTest(t, filepath.Join(repo, "data-structures", "click.yaml"), dataStructureInTest("event", "click", "1-0-0"))
+			if err := os.Symlink("nowhere.yaml", filepath.Join(repo, "data-structures", "dangling.yaml")); err != nil {
+				t.Fatal(err)
+			}
+			writeInTest(t, filepath.Join(repo, "tracking", "dp.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, c.ref))
+			gitInTest(t, repo, "add", ".")
+			gitInTest(t, repo, "commit", "-q", "-m", "base")
+			gitInTest(t, repo, "checkout", "-q", "-b", "feature")
+			writeInTest(t, filepath.Join(repo, "data-structures", "later.yaml"), dataStructureInTest("event", "later", "1-0-0"))
+			gitInTest(t, repo, "add", ".")
+			gitInTest(t, repo, "commit", "-q", "-m", "add a data structure")
+
+			res, err := MaybeResourcesAtMergeBase(context.Background(), repo, "main", []string{filepath.Join(repo, "tracking")})
+
+			if err == nil || !strings.Contains(err.Error(), c.message) {
+				t.Fatalf("expected %q in the error, got: %v", c.message, err)
+			}
+			wantPrefix := "could not resolve data structure references at "
+			wantPlace := ", where the branch started from main: "
+			wantPath := "dp.yaml: /data/eventSpecifications/0/event/source: "
+			for _, want := range []string{wantPrefix, wantPlace, wantPath} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("expected %q in the error, got: %v", want, err)
+				}
+			}
+			if res != nil {
+				t.Errorf("expected no resources next to an error, got: %v", res)
+			}
+		})
 	}
 }

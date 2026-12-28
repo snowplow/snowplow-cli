@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/snowplow/snowplow-cli/internal/util"
 )
 
 const shopDataProduct = `apiVersion: v1
@@ -73,7 +74,7 @@ func TestParseDataProduct(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "shop.yaml")
 	writeFile(t, file, shopDataProduct)
 
-	got, found, err := parseDataProduct(file)
+	got, found, err := parseDataProduct(file, util.ReadDataStructureFile)
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
@@ -117,11 +118,37 @@ func TestParseDataProduct(t *testing.T) {
 	}
 }
 
+func TestParseDataProduct_ResolvesDataStructureRefs(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "data-structures", "click.yaml"), clickDataStructure)
+	file := filepath.Join(dir, "data-products", "shop.yaml")
+	writeFile(t, file, strings.Replace(shopDataProduct, "source: iglu:com.acme/click/jsonschema/1-0-0", "source: {$ref: ../data-structures/click.yaml}", 1))
+
+	got, found, err := parseDataProduct(file, util.ReadDataStructureFile)
+	if err != nil || !found {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+
+	if len(got) != 2 || got[0].SchemaKey != "iglu:com.acme/click/jsonschema/1-0-2" || got[0].Constraint == nil {
+		t.Fatalf("expected the version of the referenced file and the rules kept, got %+v", got)
+	}
+}
+
+func TestParseDataProduct_SkipsOtherResourcesWithRefs(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "app.yaml")
+	writeFile(t, file, "apiVersion: v1\nresourceType: source-application\nresourceName: x\ndata:\n  name: Web\n  appIds: []\n  entities:\n    tracked:\n      - source: {$ref: ../missing.yaml}\n    enriched: []\n")
+
+	got, found, err := parseDataProduct(file, util.ReadDataStructureFile)
+	if found || err != nil || got != nil {
+		t.Fatalf("got=%v found=%v err=%v", got, found, err)
+	}
+}
+
 func TestParseDataProduct_SkipsOtherResources(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "app.yaml")
 	writeFile(t, file, "apiVersion: v1\nresourceType: source-application\nresourceName: x\ndata:\n  name: Web\n  appIds: []\n")
 
-	got, found, err := parseDataProduct(file)
+	got, found, err := parseDataProduct(file, util.ReadDataStructureFile)
 	if found || err != nil || got != nil {
 		t.Fatalf("got=%v found=%v err=%v", got, found, err)
 	}
@@ -168,6 +195,10 @@ func TestParseDataProduct_RejectsInvalidFiles(t *testing.T) {
 			content: strings.Replace(shopDataProduct, "iglu:com.acme/user/jsonschema/1-0-0", "iglu:com.acme/user/jsonschema/1-00-0", 1),
 			mention: `event specification "Click buy": iglu:com.acme/user/jsonschema/1-00-0 is not a valid schema reference`,
 		},
+		"ref to a data structure file that is not there": {
+			content: strings.Replace(shopDataProduct, "source: iglu:com.acme/view/jsonschema/1-0-0", "source: {$ref: ../missing.yaml}", 1),
+			mention: "/data/eventSpecifications/2/event/source: data structure file ../missing.yaml not found",
+		},
 		"rules with an invalid regex": {
 			content: strings.Replace(shopDataProduct, "            label:\n              type: string\n", "            label:\n              type: string\n              pattern: '(['\n", 1),
 			mention: "shop.yaml",
@@ -178,7 +209,7 @@ func TestParseDataProduct_RejectsInvalidFiles(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "shop.yaml")
 			writeFile(t, file, c.content)
 
-			got, found, err := parseDataProduct(file)
+			got, found, err := parseDataProduct(file, util.ReadDataStructureFile)
 			if found || err == nil || got != nil {
 				t.Fatalf("got=%v found=%v err=%v", got, found, err)
 			}

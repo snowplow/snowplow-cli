@@ -45,7 +45,14 @@ type eventSpecsAsset struct {
 	EventSpecs []eventSpec `json:"eventSpecs"`
 }
 
-func parseDataProduct(file string) ([]eventSpec, bool, error) {
+func dataProductParser(schemas *watched[schema]) parser[[]eventSpec] {
+	read := servedDataStructures(schemas)
+	return func(file string) ([]eventSpec, bool, error) {
+		return parseDataProduct(file, read)
+	}
+}
+
+func parseDataProduct(file string, read util.DataStructureReader) ([]eventSpec, bool, error) {
 	resources, err := util.MaybeResourcesfromPaths([]string{file})
 	if err != nil {
 		return nil, false, fmt.Errorf("%s: %w", file, err)
@@ -54,6 +61,10 @@ func parseDataProduct(file string) ([]eventSpec, bool, error) {
 	for _, resource := range resources {
 		if resource["resourceType"] != util.DataProductResourceType {
 			return nil, false, nil
+		}
+		err = util.ResolveDataStructureRefs(resources, read).Err()
+		if err != nil {
+			return nil, false, err
 		}
 		shape, ok := validation.ValidateDPShape(resource)
 		if !ok {

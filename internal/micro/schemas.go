@@ -15,11 +15,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
+	"github.com/snowplow/snowplow-cli/internal/model"
 	"github.com/snowplow/snowplow-cli/internal/util"
 	"github.com/snowplow/snowplow-cli/internal/validation"
 )
@@ -39,8 +41,10 @@ func (k schemaKey) uri() string {
 }
 
 type schema struct {
-	key  schemaKey
-	body []byte
+	key           schemaKey
+	body          []byte
+	realPath      string
+	dataStructure model.DataStructure
 }
 
 type catalog map[schemaKey][]byte
@@ -76,7 +80,34 @@ func parseDataStructure(file string) (schema, bool, error) {
 	if err != nil {
 		return schema{}, false, fmt.Errorf("%s: %w", file, err)
 	}
-	return schema{key: key, body: body}, true, nil
+	realPath, err := realPathOf(file)
+	if err != nil {
+		return schema{}, false, fmt.Errorf("%s: %w", file, err)
+	}
+	return schema{key: key, body: body, realPath: realPath, dataStructure: ds}, true, nil
+}
+
+func realPathOf(file string) (string, error) {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+func servedDataStructures(schemas *watched[schema]) util.DataStructureReader {
+	return func(file string) (*model.DataStructure, error) {
+		realPath, err := realPathOf(file)
+		if err != nil {
+			return nil, err
+		}
+		for _, served := range schemas.good {
+			if served.realPath == realPath {
+				return &served.dataStructure, nil
+			}
+		}
+		return nil, errors.New("it is not one of the data structures served to Micro")
+	}
 }
 
 func buildCatalog(w *watched[schema]) (catalog, []error) {

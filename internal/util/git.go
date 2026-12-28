@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/snowplow/snowplow-cli/internal/model"
 	"gopkg.in/yaml.v3"
 	kjson "k8s.io/apimachinery/pkg/util/json"
 )
@@ -71,7 +73,54 @@ func MaybeResourcesAtMergeBase(ctx context.Context, dir string, ref string, sear
 		maps.Copy(files, found)
 	}
 
+	err = ResolveDataStructureRefs(files, dataStructureReaderAtMergeBase(ctx, topLevel, mergeBase)).Err()
+	if err != nil {
+		return nil, fmt.Errorf("could not resolve data structure references at %s, where the branch started from %s: %w", mergeBase, ref, err)
+	}
+
 	return files, nil
+}
+
+func dataStructureReaderAtMergeBase(ctx context.Context, topLevel string, mergeBase string) DataStructureReader {
+	return func(file string) (*model.DataStructure, error) {
+		relPath, err := filepath.Rel(topLevel, file)
+		if err != nil {
+			return nil, err
+		}
+		if relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("path %s is outside the git repository %s", file, topLevel)
+		}
+		gitPath := filepath.ToSlash(relPath)
+
+		blobPath, found, err := blobPathAtMergeBase(ctx, topLevel, mergeBase, gitPath)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("%s at %s: %w", gitPath, mergeBase, fs.ErrNotExist)
+		}
+
+		body, err := runGit(ctx, topLevel, "show", fmt.Sprintf("%s:%s", mergeBase, blobPath))
+		if err != nil {
+			return nil, err
+		}
+		return parseDataStructure(filepath.Ext(gitPath), []byte(body))
+	}
+}
+
+func blobPathAtMergeBase(ctx context.Context, topLevel string, mergeBase string, gitPath string) (string, bool, error) {
+	listed, err := runGit(ctx, topLevel, "ls-tree", "-z", mergeBase, "--", gitPath)
+	if err != nil {
+		return "", false, err
+	}
+	mode, objectType, _, ok := parseLsTreeEntry(strings.TrimSuffix(listed, "\x00"))
+	if !ok {
+		return "", false, nil
+	}
+	if mode == "120000" {
+		return resolveLinkAtMergeBase(ctx, topLevel, mergeBase, gitPath)
+	}
+	return gitPath, objectType == "blob", nil
 }
 
 func evalSymlinksRelativeToRepo(topLevel string, searchPath string) (string, error) {

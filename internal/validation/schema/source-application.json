@@ -86,7 +86,10 @@
                 "additionalProperties": false,
                 "required": ["source"],
                 "properties": {
-                  "source": { "$ref": "#/$defs/igluUri" },
+                  "source": {
+                    "description": "The schema that this entity should validate against.\n\nEither an iglu uri of the form `iglu:vendor/name/format/version`, see: https://docs.snowplow.io/docs/api-reference/iglu/common-architecture/self-describing-jsons\n\nOr a reference to a local data structure file relative to this file, for example `$ref: ../data-structures/com.example/user.yaml`. The version is then taken from that file.",
+                    "$ref": "#/$defs/source"
+                  },
                   "comment": { "type": "string" },
                   "minCardinality": { "type": "number", "enum": [0, 1] },
                   "maxCardinality": { "type": "number" }
@@ -101,7 +104,10 @@
                 "additionalProperties": false,
                 "required": ["source"],
                 "properties": {
-                  "source": { "$ref": "#/$defs/igluUri" },
+                  "source": {
+                    "description": "The schema that this entity should validate against.\n\nEither an iglu uri of the form `iglu:vendor/name/format/version`, see: https://docs.snowplow.io/docs/api-reference/iglu/common-architecture/self-describing-jsons\n\nOr a reference to a local data structure file relative to this file, for example `$ref: ../data-structures/com.example/user.yaml`. The version is then taken from that file.",
+                    "$ref": "#/$defs/source"
+                  },
                   "comment": { "type": "string" },
                   "minCardinality": { "type": "number", "enum": [0, 1] },
                   "maxCardinality": { "type": "number" }
@@ -114,9 +120,14 @@
     }
   },
   "$defs": {
-    "igluUri": {
-      "type": "string",
-      "pattern": "^iglu:[a-zA-Z0-9-_.]+/[a-zA-Z0-9-_]+/[a-zA-Z0-9-_]+/[0-9]+-[0-9]+-[0-9]+$"
+    "source": {
+      "type": ["string", "object"],
+      "pattern": "^iglu:[a-zA-Z0-9-_.]+/[a-zA-Z0-9-_]+/[a-zA-Z0-9-_]+/[0-9]+-[0-9]+-[0-9]+$",
+      "additionalProperties": false,
+      "required": ["$ref"],
+      "properties": {
+        "$ref": { "type": "string", "minLength": 1 }
+      }
     }
   }
 }
