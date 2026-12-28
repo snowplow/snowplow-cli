@@ -16,7 +16,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -29,6 +31,7 @@ type Options struct {
 	Port           int
 	DataStructures []string
 	DataProducts   []string
+	Dump           string
 }
 
 type sources struct {
@@ -124,10 +127,24 @@ func checkPort(port int) error {
 	return nil
 }
 
+func checkWritable(path string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0644)
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
 func Run(ctx context.Context, opts Options) error {
 	err := checkPort(opts.Port)
 	if err != nil {
 		return err
+	}
+	if opts.Dump != "" {
+		err = checkWritable(opts.Dump)
+		if err != nil {
+			return err
+		}
 	}
 	_, err = exec.LookPath("docker")
 	if err != nil {
@@ -171,7 +188,11 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return unlessStopped(ctx, err)
 	}
-	return unlessStopped(ctx, supervise(ctx, micro, src, f, server))
+	err = unlessStopped(ctx, supervise(ctx, micro, src, f, server))
+	if err != nil || opts.Dump == "" {
+		return err
+	}
+	return Dump(context.WithoutCancel(ctx), DumpOptions{Port: opts.Port, Output: opts.Dump}, io.Discard)
 }
 
 func unlessStopped(ctx context.Context, err error) error {

@@ -32,12 +32,13 @@ Schemas that are not on disk come from Iglu Central.
 
 Each received event is logged with the event specifications it matches. Events that fail
 validation are logged with the reason. To see what is inside the events, use the Micro UI
-or 'snowplow-cli events sandbox dump'.
+or 'snowplow-cli events sandbox dump', or write them to a file on exit with --dump.
 
 Requires Docker. Stop with Ctrl+C.`,
 	Example: `  $ snowplow-cli events sandbox start
   $ snowplow-cli events sandbox start --port 9191
   $ snowplow-cli events sandbox start --data-structures ./schemas --data-products ./tracking-plans
+  $ snowplow-cli events sandbox start --dump events.jsonl
   $ snowplow-cli events send --collector localhost:9090 --protocol http --schema iglu:com.example/click/jsonschema/1-0-0 --json '{"label":"buy"}'`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
@@ -58,6 +59,10 @@ Requires Docker. Stop with Ctrl+C.`,
 		if err != nil {
 			return err
 		}
+		dump, err := cmd.Flags().GetString("dump")
+		if err != nil {
+			return err
+		}
 
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -67,6 +72,7 @@ Requires Docker. Stop with Ctrl+C.`,
 			Port:           port,
 			DataStructures: dataStructures,
 			DataProducts:   dataProducts,
+			Dump:           dump,
 		})
 	},
 }
@@ -77,4 +83,5 @@ func init() {
 	f.String("image", micro.DefaultImage, "Snowplow Micro Docker image")
 	f.StringArray("data-structures", []string{util.DataStructuresFolder}, "Directory with data structures, can be repeated")
 	f.StringArray("data-products", []string{util.DataProductsFolder}, "Directory with tracking plans, can be repeated")
+	f.String("dump", "", "File to write the received events to on exit, in the format of 'events sandbox dump', an existing file is replaced")
 }

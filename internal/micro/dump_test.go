@@ -338,3 +338,29 @@ func TestDump_FailsWhenMicroCannotBeRead(t *testing.T) {
 		})
 	}
 }
+
+func TestRun_FailsBeforeStartWhenTheDumpCannotBeWritten(t *testing.T) {
+	err := Run(t.Context(), Options{Port: 9090, Dump: filepath.Join(t.TempDir(), "missing", "events.jsonl")})
+	if err == nil || !strings.Contains(err.Error(), "events.jsonl") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRun_KeepsThePreviousDumpWhenItCannotStart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "events.jsonl")
+	writeFile(t, file, "previous")
+	t.Setenv("PATH", "")
+
+	err := Run(t.Context(), Options{Port: 9090, Dump: file})
+	if err == nil || !strings.Contains(err.Error(), "docker is needed") {
+		t.Fatalf("got %v", err)
+	}
+
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "previous" {
+		t.Fatalf("the previous dump was changed to %q", got)
+	}
+}
