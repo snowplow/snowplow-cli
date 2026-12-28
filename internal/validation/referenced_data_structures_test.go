@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -155,75 +156,148 @@ func referencedProject(t *testing.T) (string, map[string]util.LocalDataStructure
 	return root, localByFile
 }
 
-func TestReferencedDataStructures_EnsurePublished(t *testing.T) {
-	dev := func(version string) deploymentInTest { return deploymentInTest{version, "DEV"} }
-	prod := func(version string) deploymentInTest { return deploymentInTest{version, "PROD"} }
-	checkout := func(deployments ...deploymentInTest) string {
-		return listedInTest("checkout", "event", deployments...)
-	}
-	cart := func(deployments ...deploymentInTest) string { return listedInTest("cart", "entity", deployments...) }
-	notPublished := "data structures referenced from tracking plans or source applications are not published yet:\n"
-	orPublishHere := "\nor run this command with --publish-data-structures"
+type ensurePublishedCase struct {
+	name    string
+	target  console.DataStructureEnv
+	publish bool
+	dryRun  bool
+	listing []string
+	history map[string]string
+	invalid bool
+	changed bool
+	failOn  string
+	err     string
+	writes  []string
+	prod    []string
+}
 
-	cases := []struct {
-		name    string
-		target  console.DataStructureEnv
-		publish bool
-		dryRun  bool
-		listing []string
-		history map[string]string
-		invalid bool
-		changed bool
-		failOn  string
-		err     string
-		writes  []string
-		prod    []string
-	}{
+const (
+	notPublishedInTest = "data structures referenced from tracking plans or source applications are not published yet:\n"
+	differInTest       = "data structures referenced from tracking plans or source applications differ from the version published under the same number:\n"
+	orPublishInTest    = "\nor run this command with --publish-data-structures"
+)
+
+func devInTest(version string) deploymentInTest  { return deploymentInTest{version, "DEV"} }
+func prodInTest(version string) deploymentInTest { return deploymentInTest{version, "PROD"} }
+
+func checkoutInTest(deployments ...deploymentInTest) string {
+	return listedInTest("checkout", "event", deployments...)
+}
+
+func cartInTest(deployments ...deploymentInTest) string {
+	return listedInTest("cart", "entity", deployments...)
+}
+
+func runEnsurePublishedCases(t *testing.T, cases []ensurePublishedCase) {
+	t.Helper()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root, localByFile := referencedProject(t)
+			listing := c.listing
+			history := maps.Clone(c.history)
+			if !c.changed {
+				listing = withPublishedHashes(t, c.listing, localByFile)
+				for hash, deployments := range c.history {
+					history[hash] = withPublishedHashes(t, []string{deployments}, localByFile)[0]
+				}
+			}
+			transport := &referencedTransport{t: t, listing: listing, history: history, invalid: c.invalid, failOn: c.failOn}
+			ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
+			referenced := ReferencedDataStructures{Target: c.target, Publish: c.publish, DryRun: c.dryRun, ManagedFrom: "cli", BasePath: root}
+
+			err := referenced.EnsurePublished(ctx, createMockDataProductClient(transport), localByFile)
+
+			assertEnsurePublished(t, c, err, transport.writes)
+		})
+	}
+}
+
+func assertEnsurePublished(t *testing.T, c ensurePublishedCase, err error, writes []string) {
+	t.Helper()
+	switch {
+	case c.err == "" && err != nil:
+		t.Fatalf("unexpected error: %v", err)
+	case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
+		t.Fatalf("unexpected error\nwant: %s\ngot:  %v", c.err, err)
+	case strings.Contains(c.err, "\n") && err.Error() != c.err:
+		t.Fatalf("unexpected error\nwant: %s\ngot:  %v", c.err, err)
+	}
+	devWrites := writes[:min(len(c.writes), len(writes))]
+	prodWrites := slices.Sorted(slices.Values(writes[len(devWrites):]))
+	if !reflect.DeepEqual(devWrites, c.writes) && len(c.writes)+len(devWrites) > 0 {
+		t.Errorf("unexpected writes for dev\nwant: %v\ngot:  %v", c.writes, writes)
+	}
+	if !reflect.DeepEqual(prodWrites, c.prod) && len(c.prod)+len(prodWrites) > 0 {
+		t.Errorf("unexpected writes for prod\nwant: %v\ngot:  %v", c.prod, writes)
+	}
+}
+
+func TestReferencedDataStructures_EnsurePublished_Sync(t *testing.T) {
+	runEnsurePublishedCases(t, []ensurePublishedCase{
 		{
 			name:    "sync, a file that differs from the version published under its number",
 			target:  console.DEV,
 			publish: true,
 			changed: true,
-			listing: []string{checkout(dev("1-0-1")), cart(dev("1-0-0"))},
-			err: "data structures referenced from tracking plans or source applications differ from the version published under the same number:\n" +
-				"  data-structures/cart.yaml\n" +
-				"  data-structures/checkout.yaml\n" +
-				"raise their version, or publish the change first:\n" +
+			listing: []string{checkoutInTest(devInTest("1-0-1")), cartInTest(devInTest("1-0-0"))},
+			err: differInTest +
+				"  data-structures/cart.yaml (iglu:com.example/cart/jsonschema/1-0-0) differs from dev\n" +
+				"  data-structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) differs from dev\n" +
+				"raise their version\n" +
+				"or publish the change to dev first:\n" +
 				"  snowplow-cli ds publish dev data-structures/cart.yaml data-structures/checkout.yaml",
+		},
+		{
+			name:    "sync, an older version that differs from what was published under its number",
+			target:  console.DEV,
+			publish: true,
+			listing: []string{checkoutInTest(devInTest("1-0-2")), cartInTest(devInTest("1-0-0"))},
+			history: map[string]string{"hash-checkout": `[{"version": "1-0-1", "env": "DEV", "contentHash": "something-else"}, {"version": "1-0-2", "env": "DEV", "contentHash": "latest"}]`},
+			err: differInTest +
+				"  data-structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) differs from dev\n" +
+				"raise their version\n" +
+				"or publish the change to dev first:\n" +
+				"  snowplow-cli ds publish dev data-structures/checkout.yaml",
+		},
+		{
+			name:    "sync, what prod holds does not matter",
+			target:  console.DEV,
+			listing: []string{checkoutInTest(devInTest("1-0-1")), cartInTest(devInTest("1-0-0"))},
+			history: map[string]string{"hash-checkout": `[{"version": "1-0-1", "env": "PROD", "contentHash": "before-the-change"}]`},
 		},
 		{
 			name:    "sync, everything on dev",
 			target:  console.DEV,
-			listing: []string{checkout(dev("1-0-1")), cart(dev("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-1")), cartInTest(devInTest("1-0-0"))},
 		},
 		{
 			name:    "sync, a version behind the latest one",
 			target:  console.DEV,
-			listing: []string{checkout(dev("1-0-2")), cart(prod("1-0-0"))},
-			history: map[string]string{"hash-checkout": `[{"version": "1-0-1", "env": "DEV"}, {"version": "1-0-2", "env": "DEV"}]`},
+			listing: []string{checkoutInTest(devInTest("1-0-2")), cartInTest(prodInTest("1-0-0"))},
+			history: map[string]string{"hash-checkout": `[{"version": "1-0-1", "env": "DEV", "contentHash": "hash-of-checkout-1-0-1"}, {"version": "1-0-2", "env": "DEV", "contentHash": "latest"}]`},
 		},
 		{
 			name:    "sync, one version and one data structure are not in Console",
 			target:  console.DEV,
-			listing: []string{checkout(dev("1-0-0"))},
-			err: notPublished +
+			listing: []string{checkoutInTest(devInTest("1-0-0"))},
+			err: notPublishedInTest +
 				"  data-structures/cart.yaml (iglu:com.example/cart/jsonschema/1-0-0) is not in Snowplow Console\n" +
 				"  data-structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) is not in Snowplow Console\n" +
 				"publish them first:\n" +
-				"  snowplow-cli ds publish dev data-structures/cart.yaml data-structures/checkout.yaml" + orPublishHere,
+				"  snowplow-cli ds publish dev data-structures/cart.yaml data-structures/checkout.yaml" + orPublishInTest,
 		},
 		{
 			name:    "sync, publishes only the missing version",
 			target:  console.DEV,
 			publish: true,
-			listing: []string{checkout(dev("1-0-0"), prod("1-0-0")), cart(dev("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-0"), prodInTest("1-0-0")), cartInTest(devInTest("1-0-0"))},
 			writes:  []string{"validate", "validate", "deploy checkout 1-0-1 VALIDATED->DEV", "lock"},
 		},
 		{
 			name:    "sync, creates a data structure Console does not have",
 			target:  console.DEV,
 			publish: true,
-			listing: []string{checkout(dev("1-0-1"))},
+			listing: []string{checkoutInTest(devInTest("1-0-1"))},
 			writes:  []string{"validate", "validate", "deploy cart 1-0-0 VALIDATED->DEV", "lock"},
 		},
 		{
@@ -231,7 +305,7 @@ func TestReferencedDataStructures_EnsurePublished(t *testing.T) {
 			target:  console.DEV,
 			publish: true,
 			dryRun:  true,
-			listing: []string{checkout(dev("1-0-0")), cart(dev("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-0")), cartInTest(devInTest("1-0-0"))},
 			writes:  []string{"validate"},
 		},
 		{
@@ -239,40 +313,55 @@ func TestReferencedDataStructures_EnsurePublished(t *testing.T) {
 			target:  console.DEV,
 			publish: true,
 			invalid: true,
-			listing: []string{checkout(dev("1-0-0")), cart(dev("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-0")), cartInTest(devInTest("1-0-0"))},
 			err:     "1 validation failures",
 			writes:  []string{"validate"},
+		},
+	})
+}
+
+func TestReferencedDataStructures_EnsurePublished_Release(t *testing.T) {
+	runEnsurePublishedCases(t, []ensurePublishedCase{
+		{
+			name:    "release, a version that was changed on dev after it went to prod",
+			target:  console.PROD,
+			publish: true,
+			listing: []string{checkoutInTest(devInTest("1-0-1")), cartInTest(devInTest("1-0-0"), deploymentInTest{"1-0-0", "PROD"})},
+			history: map[string]string{"hash-checkout": `[{"version": "1-0-1", "env": "PROD", "contentHash": "before-the-change"}]`},
+			err: differInTest +
+				"  data-structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) differs from prod\n" +
+				"raise their version",
 		},
 		{
 			name:    "release, everything on prod",
 			target:  console.PROD,
-			listing: []string{checkout(dev("1-0-1"), prod("1-0-1")), cart(prod("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-1"), prodInTest("1-0-1")), cartInTest(prodInTest("1-0-0"))},
 		},
 		{
 			name:    "release, one is on dev only and one is nowhere",
 			target:  console.PROD,
-			listing: []string{checkout(dev("1-0-1"), prod("1-0-0"))},
-			err: notPublished +
+			listing: []string{checkoutInTest(devInTest("1-0-1"), prodInTest("1-0-0"))},
+			err: notPublishedInTest +
 				"  data-structures/cart.yaml (iglu:com.example/cart/jsonschema/1-0-0) is not in Snowplow Console\n" +
 				"  data-structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) is not on prod\n" +
 				"publish them first:\n" +
 				"  snowplow-cli ds publish dev data-structures/cart.yaml\n" +
-				"  snowplow-cli ds publish prod data-structures/cart.yaml data-structures/checkout.yaml" + orPublishHere,
+				"  snowplow-cli ds publish prod data-structures/cart.yaml data-structures/checkout.yaml" + orPublishInTest,
 		},
 		{
 			name:    "release, only prod is missing",
 			target:  console.PROD,
-			listing: []string{checkout(dev("1-0-1")), cart(prod("1-0-0"))},
-			err: notPublished +
+			listing: []string{checkoutInTest(devInTest("1-0-1")), cartInTest(prodInTest("1-0-0"))},
+			err: notPublishedInTest +
 				"  data-structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) is not on prod\n" +
 				"publish them first:\n" +
-				"  snowplow-cli ds publish prod data-structures/checkout.yaml" + orPublishHere,
+				"  snowplow-cli ds publish prod data-structures/checkout.yaml" + orPublishInTest,
 		},
 		{
 			name:    "release, publishes to dev and then to prod",
 			target:  console.PROD,
 			publish: true,
-			listing: []string{checkout(dev("1-0-0"), prod("1-0-0")), cart(dev("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-0"), prodInTest("1-0-0")), cartInTest(devInTest("1-0-0"))},
 			writes:  []string{"validate", "validate", "deploy checkout 1-0-1 VALIDATED->DEV", "lock"},
 			prod:    []string{"deploy cart 1-0-0 DEV->PROD", "deploy checkout 1-0-1 DEV->PROD", "lock", "lock"},
 		},
@@ -280,7 +369,7 @@ func TestReferencedDataStructures_EnsurePublished(t *testing.T) {
 			name:    "release, publishes to prod what is already on dev",
 			target:  console.PROD,
 			publish: true,
-			listing: []string{checkout(dev("1-0-1"), prod("1-0-1")), cart(dev("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-1"), prodInTest("1-0-1")), cartInTest(devInTest("1-0-0"))},
 			prod:    []string{"deploy cart 1-0-0 DEV->PROD", "lock"},
 		},
 		{
@@ -288,8 +377,13 @@ func TestReferencedDataStructures_EnsurePublished(t *testing.T) {
 			target:  console.PROD,
 			publish: true,
 			dryRun:  true,
-			listing: []string{checkout(dev("1-0-1")), cart(dev("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-1")), cartInTest(devInTest("1-0-0"))},
 		},
+	})
+}
+
+func TestReferencedDataStructures_EnsurePublished_Failures(t *testing.T) {
+	runEnsurePublishedCases(t, []ensurePublishedCase{
 		{
 			name:    "the listing cannot be read",
 			target:  console.DEV,
@@ -300,7 +394,7 @@ func TestReferencedDataStructures_EnsurePublished(t *testing.T) {
 		{
 			name:    "the deployments of a data structure cannot be read",
 			target:  console.PROD,
-			listing: []string{checkout(dev("1-0-1")), cart(prod("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-1")), cartInTest(prodInTest("1-0-0"))},
 			failOn:  "/deployments",
 			err:     "request failed",
 		},
@@ -308,44 +402,12 @@ func TestReferencedDataStructures_EnsurePublished(t *testing.T) {
 			name:    "publishing to dev fails",
 			target:  console.PROD,
 			publish: true,
-			listing: []string{checkout(dev("1-0-0"), prod("1-0-0")), cart(prod("1-0-0"))},
+			listing: []string{checkoutInTest(devInTest("1-0-0"), prodInTest("1-0-0")), cartInTest(prodInTest("1-0-0"))},
 			failOn:  "POST /api/msc/v1/organizations/fake-org/data-structures/v1/deployment-requests",
 			err:     "request failed",
 			writes:  []string{"validate", "validate"},
 		},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			root, localByFile := referencedProject(t)
-			listing := c.listing
-			if !c.changed {
-				listing = withPublishedHashes(t, c.listing, localByFile)
-			}
-			transport := &referencedTransport{t: t, listing: listing, history: c.history, invalid: c.invalid, failOn: c.failOn}
-			ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
-			referenced := ReferencedDataStructures{Target: c.target, Publish: c.publish, DryRun: c.dryRun, ManagedFrom: "cli", BasePath: root}
-
-			err := referenced.EnsurePublished(ctx, createMockDataProductClient(transport), localByFile)
-
-			switch {
-			case c.err == "" && err != nil:
-				t.Fatalf("unexpected error: %v", err)
-			case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
-				t.Fatalf("unexpected error\nwant: %s\ngot:  %v", c.err, err)
-			case strings.Contains(c.err, "\n") && err.Error() != c.err:
-				t.Fatalf("unexpected error\nwant: %s\ngot:  %v", c.err, err)
-			}
-			devWrites := transport.writes[:min(len(c.writes), len(transport.writes))]
-			prodWrites := slices.Sorted(slices.Values(transport.writes[len(devWrites):]))
-			if !reflect.DeepEqual(devWrites, c.writes) && len(c.writes)+len(devWrites) > 0 {
-				t.Errorf("unexpected writes for dev\nwant: %v\ngot:  %v", c.writes, transport.writes)
-			}
-			if !reflect.DeepEqual(prodWrites, c.prod) && len(c.prod)+len(prodWrites) > 0 {
-				t.Errorf("unexpected writes for prod\nwant: %v\ngot:  %v", c.prod, transport.writes)
-			}
-		})
-	}
+	})
 }
 
 func TestReferencedDataStructures_EnsurePublished_NothingReferenced(t *testing.T) {
@@ -425,10 +487,16 @@ func TestReferencedDataStructures_EnsurePublished_RefusesFilesWithTheSameSchemaK
 	}
 }
 
-func TestReferencedDataStructures_EnsurePublished_AnnotatesTheFilesThatAreNotPublished(t *testing.T) {
+func TestReferencedDataStructures_EnsurePublished_AnnotatesEachFileOnce(t *testing.T) {
 	root, localByFile := referencedProject(t)
+	for _, local := range localByFile {
+		for path, ds := range local {
+			ds.File = filepath.Join(root, "data structures", filepath.Base(ds.File))
+			local[path] = ds
+		}
+	}
 	ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
-	referenced := ReferencedDataStructures{Target: console.DEV, GhOut: true, BasePath: root}
+	referenced := ReferencedDataStructures{Target: console.PROD, GhOut: true, BasePath: root}
 	transport := &referencedTransport{t: t, listing: withPublishedHashes(t, []string{listedInTest("checkout", "event", deploymentInTest{"1-0-1", "DEV"})}, localByFile)}
 
 	var err error
@@ -436,9 +504,34 @@ func TestReferencedDataStructures_EnsurePublished_AnnotatesTheFilesThatAreNotPub
 		err = referenced.EnsurePublished(ctx, createMockDataProductClient(transport), localByFile)
 	})
 
-	want := "::error file=data-structures/cart.yaml::data structures referenced from tracking plans or source applications are not published yet:" +
-		"%0A  data-structures/cart.yaml (iglu:com.example/cart/jsonschema/1-0-0) is not in Snowplow Console" +
-		"%0Apublish them first:%0A  snowplow-cli ds publish dev data-structures/cart.yaml%0Aor run this command with --publish-data-structures\n"
+	message := "data structures referenced from tracking plans or source applications are not published yet:" +
+		"%0A  data structures/cart.yaml (iglu:com.example/cart/jsonschema/1-0-0) is not in Snowplow Console" +
+		"%0A  data structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) is not on prod" +
+		"%0Apublish them first:%0A  snowplow-cli ds publish dev data structures/cart.yaml" +
+		"%0A  snowplow-cli ds publish prod data structures/cart.yaml data structures/checkout.yaml" +
+		"%0Aor run this command with --publish-data-structures\n"
+	want := "::error file=data structures/cart.yaml::" + message + "::error file=data structures/checkout.yaml::" + message
+	if err == nil || annotations != want {
+		t.Errorf("unexpected annotations\nwant: %s\ngot:  %s (error %v)", want, annotations, err)
+	}
+}
+
+func TestReferencedDataStructures_EnsurePublished_AnnotatesFilesThatDiffer(t *testing.T) {
+	root, localByFile := referencedProject(t)
+	ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
+	referenced := ReferencedDataStructures{Target: console.PROD, GhOut: true, BasePath: root}
+	listing := []string{listedInTest("checkout", "event", deploymentInTest{"1-0-1", "DEV"}, deploymentInTest{"1-0-1", "PROD"})}
+	transport := &referencedTransport{t: t, listing: listing}
+
+	var err error
+	annotations := stdoutInTest(t, func() {
+		err = referenced.EnsurePublished(ctx, createMockDataProductClient(transport), localByFile)
+	})
+
+	want := "::error file=data-structures/checkout.yaml::data structures referenced from tracking plans or source applications differ from the version published under the same number:" +
+		"%0A  data-structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) differs from dev" +
+		"%0A  data-structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) differs from prod" +
+		"%0Araise their version%0Aor publish the change to dev first:%0A  snowplow-cli ds publish dev data-structures/checkout.yaml\n"
 	if err == nil || annotations != want {
 		t.Errorf("unexpected annotations\nwant: %s\ngot:  %s (error %v)", want, annotations, err)
 	}

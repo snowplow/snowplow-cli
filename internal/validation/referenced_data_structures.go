@@ -48,11 +48,7 @@ func (r ReferencedDataStructures) EnsurePublished(ctx context.Context, c *consol
 	if err != nil {
 		return err
 	}
-	listing, err := console.GetDataStructureListing(ctx, c)
-	if err != nil {
-		return err
-	}
-	err = r.sameAsPublished(referenced, listing)
+	err = r.sameAsPublished(deployed, referenced)
 	if err != nil {
 		return err
 	}
@@ -67,7 +63,7 @@ func (r ReferencedDataStructures) EnsurePublished(ctx context.Context, c *consol
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
-	err = r.publishToDev(ctx, c, notOnDev, listing)
+	err = r.publishToDev(ctx, c, notOnDev)
 	if err != nil {
 		return err
 	}
@@ -101,24 +97,45 @@ func (r ReferencedDataStructures) referencedByUri(localByFile map[string]util.Lo
 	return referenced, nil
 }
 
-func (r ReferencedDataStructures) sameAsPublished(referenced []util.LocalDataStructure, listing []console.ListResponse) error {
-	compared, err := changes.GetChanges(dataStructuresByFile(referenced), listing, console.DEV)
-	if err != nil {
-		return err
+func (r ReferencedDataStructures) sameAsPublished(deployed *console.SchemaDeployCheckProvider, referenced []util.LocalDataStructure) error {
+	envs := []console.DataStructureEnv{console.DEV}
+	if r.Target == console.PROD {
+		envs = append(envs, console.PROD)
 	}
-	if len(compared.ToUpdatePatch) == 0 {
+
+	lines := []string{"data structures referenced from tracking plans or source applications differ from the version published under the same number:"}
+	var files, onDev []string
+	for _, ds := range referenced {
+		local, err := ds.DataStructure.GetContentHash()
+		if err != nil {
+			return err
+		}
+		for _, env := range envs {
+			published, found, err := deployed.DeployedContentHash(ds.Uri, env)
+			if err != nil {
+				return err
+			}
+			if !found || published == local {
+				continue
+			}
+			file := r.relative(ds.File)
+			lines = append(lines, fmt.Sprintf("  %s (%s) differs from %s", file, ds.Uri, strings.ToLower(string(env))))
+			if !slices.Contains(files, file) {
+				files = append(files, file)
+			}
+			if env == console.DEV {
+				onDev = append(onDev, file)
+			}
+		}
+	}
+	if len(files) == 0 {
 		return nil
 	}
-	lines := []string{"data structures referenced from tracking plans or source applications differ from the version published under the same number:"}
-	files := []string{}
-	for _, changed := range compared.ToUpdatePatch {
-		files = append(files, r.relative(changed.FileName))
+
+	lines = append(lines, "raise their version")
+	if len(onDev) > 0 {
+		lines = append(lines, "or publish the change to dev first:", "  snowplow-cli ds publish dev "+strings.Join(onDev, " "))
 	}
-	slices.Sort(files)
-	for _, file := range files {
-		lines = append(lines, "  "+file)
-	}
-	lines = append(lines, "raise their version, or publish the change first:", "  snowplow-cli ds publish dev "+strings.Join(files, " "))
 	return r.reported(files, lines)
 }
 
@@ -175,7 +192,13 @@ func (r ReferencedDataStructures) notPublishedError(notOnDev []util.LocalDataStr
 		lines = append(lines, "  snowplow-cli ds publish prod "+r.relativeFiles(notOnProd))
 	}
 	lines = append(lines, "or run this command with --publish-data-structures")
-	return r.reported(strings.Fields(r.relativeFiles(slices.Concat(notOnDev, notOnProd))), lines)
+	files := []string{}
+	for _, ds := range slices.Concat(notOnDev, notOnProd) {
+		if file := r.relative(ds.File); !slices.Contains(files, file) {
+			files = append(files, file)
+		}
+	}
+	return r.reported(files, lines)
 }
 
 func (r ReferencedDataStructures) relative(file string) string {
@@ -202,9 +225,13 @@ func dataStructuresByFile(referenced []util.LocalDataStructure) map[string]model
 	return byFile
 }
 
-func (r ReferencedDataStructures) publishToDev(ctx context.Context, c *console.ApiClient, notOnDev []util.LocalDataStructure, listing []console.ListResponse) error {
+func (r ReferencedDataStructures) publishToDev(ctx context.Context, c *console.ApiClient, notOnDev []util.LocalDataStructure) error {
 	if len(notOnDev) == 0 {
 		return nil
+	}
+	listing, err := console.GetDataStructureListing(ctx, c)
+	if err != nil {
+		return err
 	}
 	toPublish, err := changes.GetChanges(dataStructuresByFile(notOnDev), listing, console.DEV)
 	if err != nil {

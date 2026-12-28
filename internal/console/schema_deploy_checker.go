@@ -64,6 +64,40 @@ func (sdc *SchemaDeployCheckProvider) IsDSDeployedToProd(uri string) (bool, erro
 	return found, err
 }
 
+func (sdc *SchemaDeployCheckProvider) DeployedContentHash(uri string, env DataStructureEnv) (string, bool, error) {
+	splut := strings.Split(strings.TrimPrefix(uri, "iglu:"), "/")
+	if len(splut) != 4 {
+		return "", false, fmt.Errorf("invalid iglu uri got: %s", uri)
+	}
+
+	for _, ds := range sdc.dsList {
+		if ds.Vendor != splut[0] || ds.Name != splut[1] || ds.Format != splut[2] {
+			continue
+		}
+		hash, found := contentHashOf(ds.Deployments, splut[3], env)
+		if found {
+			return hash, true, nil
+		}
+		deploys, err := sdc.getDsDeployments(ds.Hash)
+		if err != nil {
+			return "", false, err
+		}
+		hash, found = contentHashOf(deploys, splut[3], env)
+		return hash, found, nil
+	}
+
+	return "", false, nil
+}
+
+func contentHashOf(deployments []Deployment, version string, env DataStructureEnv) (string, bool) {
+	for _, deployment := range deployments {
+		if deployment.Version == version && deployment.Env == env {
+			return deployment.ContentHash, true
+		}
+	}
+	return "", false
+}
+
 func (sdc *SchemaDeployCheckProvider) isDeployedIn(uri string, envs []DataStructureEnv) (bool, []string, error) {
 	splut := strings.Split(strings.TrimPrefix(uri, "iglu:"), "/")
 
