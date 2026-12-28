@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -34,6 +35,15 @@ type ReferencedDataStructures struct {
 	BasePath    string
 }
 
+type publishedDataStructure struct {
+	local    util.LocalDataStructure
+	devHash  string
+	onDev    bool
+	prodHash string
+	onProd   bool
+	central  bool
+}
+
 func (r ReferencedDataStructures) EnsurePublished(ctx context.Context, c *console.ApiClient, localByFile map[string]util.LocalDataStructures) error {
 	referenced, err := r.referencedByUri(localByFile)
 	if err != nil || len(referenced) == 0 {
@@ -44,14 +54,19 @@ func (r ReferencedDataStructures) EnsurePublished(ctx context.Context, c *consol
 	if err != nil {
 		return err
 	}
-	notOnDev, notOnProd, err := r.notPublished(deployed, referenced)
+	published, err := publishedStates(deployed, referenced)
 	if err != nil {
 		return err
 	}
-	err = r.sameAsPublished(deployed, referenced)
+	err = r.notFromIgluCentral(published)
 	if err != nil {
 		return err
 	}
+	err = r.sameAsPublished(published)
+	if err != nil {
+		return err
+	}
+	notOnDev, notOnProd := r.notPublished(published)
 	if len(notOnDev) == 0 && len(notOnProd) == 0 {
 		return nil
 	}
@@ -68,6 +83,45 @@ func (r ReferencedDataStructures) EnsurePublished(ctx context.Context, c *consol
 		return err
 	}
 	return r.publishToProd(ctx, c, notOnProd)
+}
+
+func publishedStates(deployed *console.SchemaDeployCheckProvider, referenced []util.LocalDataStructure) ([]publishedDataStructure, error) {
+	states := []publishedDataStructure{}
+	for _, ds := range referenced {
+		devHash, onDev, err := deployed.DeployedContentHash(ds.Uri, console.DEV)
+		if err != nil {
+			return nil, err
+		}
+		prodHash, onProd, err := deployed.DeployedContentHash(ds.Uri, console.PROD)
+		if err != nil {
+			return nil, err
+		}
+		states = append(states, publishedDataStructure{
+			local:    ds,
+			devHash:  devHash,
+			onDev:    onDev,
+			prodHash: prodHash,
+			onProd:   onProd,
+			central:  !onDev && !onProd && deployed.IsOnIgluCentral(ds.Uri),
+		})
+	}
+	return states, nil
+}
+
+func (r ReferencedDataStructures) notFromIgluCentral(published []publishedDataStructure) error {
+	lines := []string{"data structures referenced from tracking plans or source applications are schemas from Iglu Central:"}
+	files := []string{}
+	for _, ds := range published {
+		if ds.central {
+			files = append(files, r.relative(ds.local.File))
+			lines = append(lines, fmt.Sprintf("  %s (%s)", r.relative(ds.local.File), ds.local.Uri))
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	lines = append(lines, "refer to them by their iglu uri instead of a file")
+	return r.reported(files, lines)
 }
 
 func (r ReferencedDataStructures) referencedByUri(localByFile map[string]util.LocalDataStructures) ([]util.LocalDataStructure, error) {
@@ -97,35 +151,27 @@ func (r ReferencedDataStructures) referencedByUri(localByFile map[string]util.Lo
 	return referenced, nil
 }
 
-func (r ReferencedDataStructures) sameAsPublished(deployed *console.SchemaDeployCheckProvider, referenced []util.LocalDataStructure) error {
-	envs := []console.DataStructureEnv{console.DEV}
-	if r.Target == console.PROD {
-		envs = append(envs, console.PROD)
-	}
-
+func (r ReferencedDataStructures) sameAsPublished(published []publishedDataStructure) error {
 	lines := []string{"data structures referenced from tracking plans or source applications differ from the version published under the same number:"}
 	var files, onDev []string
-	for _, ds := range referenced {
-		local, err := ds.DataStructure.GetContentHash()
+	for _, ds := range published {
+		local, err := ds.local.DataStructure.GetContentHash()
 		if err != nil {
 			return err
 		}
-		for _, env := range envs {
-			published, found, err := deployed.DeployedContentHash(ds.Uri, env)
-			if err != nil {
-				return err
-			}
-			if !found || published == local {
-				continue
-			}
-			file := r.relative(ds.File)
-			lines = append(lines, fmt.Sprintf("  %s (%s) differs from %s", file, ds.Uri, strings.ToLower(string(env))))
-			if !slices.Contains(files, file) {
-				files = append(files, file)
-			}
-			if env == console.DEV {
-				onDev = append(onDev, file)
-			}
+		file := r.relative(ds.local.File)
+		differs := false
+		if ds.onDev && ds.devHash != local {
+			differs = true
+			onDev = append(onDev, file)
+			lines = append(lines, fmt.Sprintf("  %s (%s) differs from dev", file, ds.local.Uri))
+		}
+		if ds.onProd && ds.prodHash != local && (r.Target == console.PROD || !ds.onDev) {
+			differs = true
+			lines = append(lines, fmt.Sprintf("  %s (%s) differs from prod", file, ds.local.Uri))
+		}
+		if differs {
+			files = append(files, file)
 		}
 	}
 	if len(files) == 0 {
@@ -134,9 +180,22 @@ func (r ReferencedDataStructures) sameAsPublished(deployed *console.SchemaDeploy
 
 	lines = append(lines, "raise their version")
 	if len(onDev) > 0 {
-		lines = append(lines, "or publish the change to dev first:", "  snowplow-cli ds publish dev "+strings.Join(onDev, " "))
+		lines = append(lines, "or publish the change to dev first:", "  snowplow-cli ds publish dev "+shellQuoted(onDev))
 	}
 	return r.reported(files, lines)
+}
+
+func shellQuoted(files []string) string {
+	plain := regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
+	quoted := []string{}
+	for _, file := range files {
+		if plain.MatchString(file) {
+			quoted = append(quoted, file)
+			continue
+		}
+		quoted = append(quoted, "'"+strings.ReplaceAll(file, "'", `'\''`)+"'")
+	}
+	return strings.Join(quoted, " ")
 }
 
 func (r ReferencedDataStructures) reported(files []string, lines []string) error {
@@ -148,28 +207,17 @@ func (r ReferencedDataStructures) reported(files []string, lines []string) error
 	return errors.New(strings.Join(lines, "\n"))
 }
 
-func (r ReferencedDataStructures) notPublished(deployed *console.SchemaDeployCheckProvider, referenced []util.LocalDataStructure) ([]util.LocalDataStructure, []util.LocalDataStructure, error) {
+func (r ReferencedDataStructures) notPublished(published []publishedDataStructure) ([]util.LocalDataStructure, []util.LocalDataStructure) {
 	var notOnDev, notOnProd []util.LocalDataStructure
-	for _, ds := range referenced {
-		found, _, err := deployed.IsDSDeployed(ds.Uri)
-		if err != nil {
-			return nil, nil, err
+	for _, ds := range published {
+		if !ds.onDev && !ds.onProd {
+			notOnDev = append(notOnDev, ds.local)
 		}
-		if !found {
-			notOnDev = append(notOnDev, ds)
-		}
-		if r.Target != console.PROD {
-			continue
-		}
-		onProd, err := deployed.IsDSDeployedToProd(ds.Uri)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !onProd {
-			notOnProd = append(notOnProd, ds)
+		if r.Target == console.PROD && !ds.onProd {
+			notOnProd = append(notOnProd, ds.local)
 		}
 	}
-	return notOnDev, notOnProd, nil
+	return notOnDev, notOnProd
 }
 
 func (r ReferencedDataStructures) notPublishedError(notOnDev []util.LocalDataStructure, notOnProd []util.LocalDataStructure) error {
@@ -214,7 +262,7 @@ func (r ReferencedDataStructures) relativeFiles(referenced []util.LocalDataStruc
 	for _, ds := range referenced {
 		files = append(files, r.relative(ds.File))
 	}
-	return strings.Join(files, " ")
+	return shellQuoted(files)
 }
 
 func dataStructuresByFile(referenced []util.LocalDataStructure) map[string]model.DataStructure {

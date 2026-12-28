@@ -303,3 +303,17 @@ func Test_DeployedContentHash(t *testing.T) {
 		})
 	}
 }
+
+func Test_IsOnIgluCentral(t *testing.T) {
+	checker := SchemaDeployCheckProvider{[]string{"iglu:com.acme/click/jsonschema/1-0-0"}, nil, nil}
+	cases := map[string]bool{
+		"iglu:com.acme/click/jsonschema/1-0-0":                           true,
+		"iglu:com.acme/click/jsonschema/1-0-1":                           false,
+		"iglu:com.snowplowanalytics.snowplow/page_view/jsonschema/1-0-0": true,
+	}
+	for uri, want := range cases {
+		if got := checker.IsOnIgluCentral(uri); got != want {
+			t.Errorf("IsOnIgluCentral(%s) = %v, want %v", uri, got, want)
+		}
+	}
+}

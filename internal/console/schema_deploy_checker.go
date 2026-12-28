@@ -64,6 +64,10 @@ func (sdc *SchemaDeployCheckProvider) IsDSDeployedToProd(uri string) (bool, erro
 	return found, err
 }
 
+func (sdc *SchemaDeployCheckProvider) IsOnIgluCentral(uri string) bool {
+	return slices.Contains(sdc.igluCentralList, uri) || slices.Contains(builtInSchema, uri)
+}
+
 func (sdc *SchemaDeployCheckProvider) DeployedContentHash(uri string, env DataStructureEnv) (string, bool, error) {
 	splut := strings.Split(strings.TrimPrefix(uri, "iglu:"), "/")
 	if len(splut) != 4 {

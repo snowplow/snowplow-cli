@@ -52,6 +52,7 @@ type referencedTransport struct {
 	history     map[string]string
 	invalid     bool
 	failOn      string
+	central     []string
 	writes      []string
 	listingGets int
 }
@@ -69,7 +70,13 @@ func (m *referencedTransport) RoundTrip(req *http.Request) (*http.Response, erro
 func (m *referencedTransport) read(req *http.Request) (*http.Response, error) {
 	path := req.URL.Path
 	switch {
-	case strings.Contains(req.URL.Host, "iglu.snplow.net"), strings.HasSuffix(path, "/destinations/v3"):
+	case strings.Contains(req.URL.Host, "iglu.snplow.net"):
+		central, err := json.Marshal(append([]string{}, m.central...))
+		if err != nil {
+			return nil, err
+		}
+		return m.respond(req, http.StatusOK, string(central))
+	case strings.HasSuffix(path, "/destinations/v3"):
 		return m.respond(req, http.StatusOK, `[]`)
 	case strings.HasSuffix(path, "/data-structures/v1"):
 		m.listingGets++
@@ -165,6 +172,7 @@ type ensurePublishedCase struct {
 	history map[string]string
 	invalid bool
 	changed bool
+	central []string
 	failOn  string
 	err     string
 	writes  []string
@@ -201,7 +209,7 @@ func runEnsurePublishedCases(t *testing.T, cases []ensurePublishedCase) {
 					history[hash] = withPublishedHashes(t, []string{deployments}, localByFile)[0]
 				}
 			}
-			transport := &referencedTransport{t: t, listing: listing, history: history, invalid: c.invalid, failOn: c.failOn}
+			transport := &referencedTransport{t: t, listing: listing, history: history, invalid: c.invalid, failOn: c.failOn, central: c.central}
 			ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
 			referenced := ReferencedDataStructures{Target: c.target, Publish: c.publish, DryRun: c.dryRun, ManagedFrom: "cli", BasePath: root}
 
@@ -258,6 +266,32 @@ func TestReferencedDataStructures_EnsurePublished_Sync(t *testing.T) {
 				"raise their version\n" +
 				"or publish the change to dev first:\n" +
 				"  snowplow-cli ds publish dev data-structures/checkout.yaml",
+		},
+		{
+			name:    "sync, a version that is only on prod and differs from it",
+			target:  console.DEV,
+			publish: true,
+			listing: []string{checkoutInTest(devInTest("1-0-2")), cartInTest(devInTest("1-0-0"))},
+			history: map[string]string{"hash-checkout": `[{"version": "1-0-1", "env": "PROD", "contentHash": "something-else"}]`},
+			err: differInTest +
+				"  data-structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) differs from prod\n" +
+				"raise their version",
+		},
+		{
+			name:    "sync, a version that is only on prod and is the same",
+			target:  console.DEV,
+			listing: []string{checkoutInTest(devInTest("1-0-2")), cartInTest(devInTest("1-0-0"))},
+			history: map[string]string{"hash-checkout": `[{"version": "1-0-1", "env": "PROD", "contentHash": "hash-of-checkout-1-0-1"}]`},
+		},
+		{
+			name:    "sync, a local copy of a schema from Iglu Central",
+			target:  console.DEV,
+			publish: true,
+			central: []string{"iglu:com.example/cart/jsonschema/1-0-0", "iglu:com.example/checkout/jsonschema/1-0-1"},
+			listing: []string{checkoutInTest(devInTest("1-0-1"))},
+			err: "data structures referenced from tracking plans or source applications are schemas from Iglu Central:\n" +
+				"  data-structures/cart.yaml (iglu:com.example/cart/jsonschema/1-0-0)\n" +
+				"refer to them by their iglu uri instead of a file",
 		},
 		{
 			name:    "sync, what prod holds does not matter",
@@ -507,8 +541,8 @@ func TestReferencedDataStructures_EnsurePublished_AnnotatesEachFileOnce(t *testi
 	message := "data structures referenced from tracking plans or source applications are not published yet:" +
 		"%0A  data structures/cart.yaml (iglu:com.example/cart/jsonschema/1-0-0) is not in Snowplow Console" +
 		"%0A  data structures/checkout.yaml (iglu:com.example/checkout/jsonschema/1-0-1) is not on prod" +
-		"%0Apublish them first:%0A  snowplow-cli ds publish dev data structures/cart.yaml" +
-		"%0A  snowplow-cli ds publish prod data structures/cart.yaml data structures/checkout.yaml" +
+		"%0Apublish them first:%0A  snowplow-cli ds publish dev 'data structures/cart.yaml'" +
+		"%0A  snowplow-cli ds publish prod 'data structures/cart.yaml' 'data structures/checkout.yaml'" +
 		"%0Aor run this command with --publish-data-structures\n"
 	want := "::error file=data structures/cart.yaml::" + message + "::error file=data structures/checkout.yaml::" + message
 	if err == nil || annotations != want {
@@ -534,5 +568,16 @@ func TestReferencedDataStructures_EnsurePublished_AnnotatesFilesThatDiffer(t *te
 		"%0Araise their version%0Aor publish the change to dev first:%0A  snowplow-cli ds publish dev data-structures/checkout.yaml\n"
 	if err == nil || annotations != want {
 		t.Errorf("unexpected annotations\nwant: %s\ngot:  %s (error %v)", want, annotations, err)
+	}
+}
+
+func Test_shellQuoted(t *testing.T) {
+	got := shellQuoted([]string{"data-structures/com.acme/click_2.yaml", "data structures/cart.yaml", "it's/cart.yaml", "$HOME/cart.yaml"})
+	want := `data-structures/com.acme/click_2.yaml 'data structures/cart.yaml' 'it'\''s/cart.yaml' '$HOME/cart.yaml'`
+	if got != want {
+		t.Errorf("unexpected quoting\nwant: %s\ngot:  %s", want, got)
+	}
+	if shellQuoted(nil) != "" {
+		t.Errorf("expected nothing for no files, got %q", shellQuoted(nil))
 	}
 }
