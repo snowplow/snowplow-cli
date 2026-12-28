@@ -60,6 +60,7 @@ type sourceHolder struct {
 }
 
 func ResolveDataStructureRefs(files map[string]map[string]any, read DataStructureReader) DataStructureRefProblems {
+	read = readingEachFileOnce(read)
 	var problems DataStructureRefProblems
 	for _, file := range slices.Sorted(maps.Keys(files)) {
 		for _, s := range sourceHolders(files[file]) {
@@ -76,6 +77,24 @@ func ResolveDataStructureRefs(files map[string]map[string]any, read DataStructur
 		}
 	}
 	return problems
+}
+
+type dataStructureRead struct {
+	ds  *model.DataStructure
+	err error
+}
+
+func readingEachFileOnce(read DataStructureReader) DataStructureReader {
+	reads := map[string]dataStructureRead{}
+	return func(file string) (*model.DataStructure, error) {
+		done, ok := reads[file]
+		if !ok {
+			ds, err := read(file)
+			done = dataStructureRead{ds: ds, err: err}
+			reads[file] = done
+		}
+		return done.ds, done.err
+	}
 }
 
 func sourceHolders(resource map[string]any) []sourceHolder {
@@ -117,6 +136,9 @@ func resolveDataStructureRef(file string, ref map[string]any, use schemaUse, rea
 	target, ok := ref["$ref"].(string)
 	if !ok || target == "" || len(ref) != 1 {
 		return "", errors.New("a source is an iglu uri or a single `$ref` to a data structure file")
+	}
+	if filepath.IsAbs(target) {
+		return "", fmt.Errorf("%s is an absolute path, a `$ref` is relative to the file it is in", target)
 	}
 
 	ds, err := read(filepath.Join(filepath.Dir(file), target))

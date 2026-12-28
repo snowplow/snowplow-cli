@@ -221,6 +221,7 @@ data:
 		{"no format", eventSpec, "{$ref: ../ds/no-format.yaml}", eventPath, "../ds/no-format.yaml has no valid vendor, name, format or version in `self`"},
 		{"version that is not an iglu version", eventSpec, "{$ref: ../ds/bad-version.yaml}", eventPath, "../ds/bad-version.yaml has no valid vendor, name, format or version in `self`"},
 		{"vendor with a slash", eventSpec, "{$ref: ../ds/bad-vendor.yaml}", eventPath, "../ds/bad-vendor.yaml has no valid vendor, name, format or version in `self`"},
+		{"absolute path", eventSpec, "{$ref: ABSOLUTE}", eventPath, "ABSOLUTE is an absolute path, a `$ref` is relative to the file it is in"},
 		{"extra key", eventSpec, "{$ref: ../ds/click.yaml, version: 1-0-0}", eventPath, singleRef},
 		{"ref is not a string", eventSpec, "{$ref: 5}", eventPath, singleRef},
 		{"empty ref", eventSpec, `{$ref: ""}`, eventPath, singleRef},
@@ -246,6 +247,9 @@ data:
 			writeInTest(t, filepath.Join(dir, "ds", "broken.yaml"), "resourceType: [data-structure\n")
 			writeInTest(t, filepath.Join(dir, "ds", "bad-self.yaml"), "resourceType: data-structure\ndata:\n  self: nope\n")
 			dpFile := filepath.Join(dir, "tracking", "dp.yaml")
+			absolute := filepath.Join(dir, "ds", "click.yaml")
+			c.source = strings.ReplaceAll(c.source, "ABSOLUTE", absolute)
+			c.message = strings.ReplaceAll(c.message, "ABSOLUTE", absolute)
 			writeInTest(t, dpFile, fmt.Sprintf(c.template, c.source))
 
 			files, err := MaybeResourcesfromPaths([]string{filepath.Join(dir, "tracking")})
@@ -310,6 +314,33 @@ data:
 	unresolved := sourceAtInTest(t, files[first], "data", "eventSpecifications", 0, "event")
 	if !reflect.DeepEqual(unresolved, map[string]any{"$ref": "../ds/missing-one.yaml"}) {
 		t.Errorf("expected the unresolved ref to be left as it was, got %v", unresolved)
+	}
+}
+
+func Test_ResolveDataStructureRefs_ReadsEachFileOnce(t *testing.T) {
+	dir := t.TempDir()
+	writeInTest(t, filepath.Join(dir, "ds", "click.yaml"), dataStructureInTest("event", "click", "1-0-0"))
+	spec := "resourceType: data-product\ndata:\n  eventSpecifications:\n    - event:\n        source: {$ref: %s}\n    - event:\n        source: {$ref: %s}\n"
+	writeInTest(t, filepath.Join(dir, "tracking", "a.yaml"), fmt.Sprintf(spec, "../ds/click.yaml", "../ds/./click.yaml"))
+	writeInTest(t, filepath.Join(dir, "tracking", "nested", "b.yaml"), fmt.Sprintf(spec, "../../ds/click.yaml", "../../ds/missing.yaml"))
+	writeInTest(t, filepath.Join(dir, "tracking", "nested", "c.yaml"), fmt.Sprintf(spec, "../../ds/missing.yaml", "../../ds/click.yaml"))
+
+	files, err := MaybeResourcesfromPaths([]string{filepath.Join(dir, "tracking")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := map[string]int{}
+	problems := ResolveDataStructureRefs(files, func(file string) (*model.DataStructure, error) {
+		reads[file]++
+		return ReadDataStructureFile(file)
+	})
+
+	want := map[string]int{filepath.Join(dir, "ds", "click.yaml"): 1, filepath.Join(dir, "ds", "missing.yaml"): 1}
+	if !reflect.DeepEqual(reads, want) {
+		t.Errorf("expected each file to be read once\nwant: %v\ngot:  %v", want, reads)
+	}
+	if len(problems) != 2 || problems[0].Message != problems[1].Message || problems[0].Message != "data structure file ../../ds/missing.yaml not found" {
+		t.Errorf("expected the missing file to be reported for both refs, got %v", problems)
 	}
 }
 

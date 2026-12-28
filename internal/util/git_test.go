@@ -325,6 +325,28 @@ func Test_MaybeResourcesAtMergeBase_ResolvesDataStructureRefsAtBase(t *testing.T
 	writeInTest(t, filepath.Join(repo, "tracking", "linked.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../data-structures/com.acme/linked.yaml"))
 	writeInTest(t, filepath.Join(repo, "..shared", "user.yaml"), dataStructureInTest("event", "user", "3-0-0"))
 	writeInTest(t, filepath.Join(repo, "tracking", "dotdot.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../..shared/user.yaml"))
+	links := map[string]string{
+		"folder-link": "data-structures",
+		"deep/chain":  filepath.Join("..", "folder-link", "com.acme"),
+		"root-link":   ".",
+		"five-1":      "five-2",
+		"five-2":      "five-3",
+		"five-3":      "five-4",
+		"five-4":      "five-5",
+		"five-5":      "data-structures",
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "deep"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range links {
+		if err := os.Symlink(target, filepath.Join(repo, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeInTest(t, filepath.Join(repo, "tracking", "folder.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../folder-link/com.acme/click.yaml"))
+	writeInTest(t, filepath.Join(repo, "tracking", "chain.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../deep/chain/linked.yaml"))
+	writeInTest(t, filepath.Join(repo, "tracking", "five.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../five-1/com.acme/click.yaml"))
+	writeInTest(t, filepath.Join(repo, "tracking", "root.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, "../root-link/data-structures/com.acme/view.json"))
 	gitInTest(t, repo, "add", ".")
 	gitInTest(t, repo, "commit", "-q", "-m", "base")
 	gitInTest(t, repo, "checkout", "-q", "-b", "feature")
@@ -341,7 +363,7 @@ func Test_MaybeResourcesAtMergeBase_ResolvesDataStructureRefsAtBase(t *testing.T
 		t.Fatal(err)
 	}
 	got := map[string]any{}
-	for _, name := range []string{"plain.yaml", "json.yaml", "linked.yaml", "dotdot.yaml"} {
+	for _, name := range []string{"plain.yaml", "json.yaml", "linked.yaml", "dotdot.yaml", "folder.yaml", "chain.yaml", "root.yaml", "five.yaml"} {
 		got[name] = sourceAtInTest(t, res[filepath.Join(realRepo, "tracking", name)], "data", "eventSpecifications", 0, "event")
 	}
 	want := map[string]any{
@@ -349,6 +371,10 @@ func Test_MaybeResourcesAtMergeBase_ResolvesDataStructureRefsAtBase(t *testing.T
 		"json.yaml":   "iglu:com.acme/product/jsonschema/2-0-0",
 		"linked.yaml": "iglu:com.acme/click/jsonschema/1-0-0",
 		"dotdot.yaml": "iglu:com.acme/user/jsonschema/3-0-0",
+		"folder.yaml": "iglu:com.acme/click/jsonschema/1-0-0",
+		"chain.yaml":  "iglu:com.acme/click/jsonschema/1-0-0",
+		"root.yaml":   "iglu:com.acme/product/jsonschema/2-0-0",
+		"five.yaml":   "iglu:com.acme/click/jsonschema/1-0-0",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("expected the versions at the merge base\nwant: %v\ngot:  %v", want, got)
@@ -366,6 +392,13 @@ func Test_MaybeResourcesAtMergeBase_ReportsRefsItCannotResolveAtBase(t *testing.
 		{"a link to nowhere", "../data-structures/dangling.yaml", "data structure file ../data-structures/dangling.yaml not found"},
 		{"outside the repository", "../../outside.yaml", "could not read data structure file ../../outside.yaml: path "},
 		{"the folder above the repository", "../..", "is outside the git repository"},
+		{"a file used as a folder", "../data-structures/click.yaml/click.yaml", "data structure file ../data-structures/click.yaml/click.yaml not found"},
+		{"a folder behind a link", "../folder-link", "data structure file ../folder-link not found"},
+		{"a folder link out of the repository", "../outside-link/click.yaml", "data structure file ../outside-link/click.yaml not found"},
+		{"a folder link to an absolute path", "../absolute-link/click.yaml", "data structure file ../absolute-link/click.yaml not found"},
+		{"a link to the repository itself", "../root-link", "data structure file ../root-link not found"},
+		{"links that loop", "../loop-a/click.yaml", "data structure file ../loop-a/click.yaml not found"},
+		{"more links than are followed", "../hop-1/click.yaml", "data structure file ../hop-1/click.yaml not found"},
 	}
 
 	for _, c := range cases {
@@ -374,8 +407,25 @@ func Test_MaybeResourcesAtMergeBase_ReportsRefsItCannotResolveAtBase(t *testing.
 			repo := t.TempDir()
 			gitInTest(t, repo, "init", "-q", "-b", "main")
 			writeInTest(t, filepath.Join(repo, "data-structures", "click.yaml"), dataStructureInTest("event", "click", "1-0-0"))
-			if err := os.Symlink("nowhere.yaml", filepath.Join(repo, "data-structures", "dangling.yaml")); err != nil {
-				t.Fatal(err)
+			links := map[string]string{
+				filepath.Join("data-structures", "dangling.yaml"): "nowhere.yaml",
+				"folder-link":   "data-structures",
+				"outside-link":  filepath.Join("..", "elsewhere"),
+				"absolute-link": "/etc",
+				"root-link":     ".",
+				"loop-a":        "loop-b",
+				"loop-b":        "loop-a",
+				"hop-1":         "hop-2",
+				"hop-2":         "hop-3",
+				"hop-3":         "hop-4",
+				"hop-4":         "hop-5",
+				"hop-5":         "hop-6",
+				"hop-6":         "data-structures",
+			}
+			for name, target := range links {
+				if err := os.Symlink(target, filepath.Join(repo, name)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			writeInTest(t, filepath.Join(repo, "tracking", "dp.yaml"), fmt.Sprintf(dataProductWithRefAtBaseInTest, c.ref))
 			gitInTest(t, repo, "add", ".")
