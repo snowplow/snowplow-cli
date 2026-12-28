@@ -11,18 +11,57 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package cmd
 
 import (
-	"strings"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
-func Test_EventsSandboxDump_ReadsPortFromConfig(t *testing.T) {
+func Test_EventsSandboxDump_PrintsOnlyEventsAndResetsOnlyWhenAsked(t *testing.T) {
 	isolateCommandInTest(t, "events", "sandbox", "dump")
-	t.Setenv("SNOWPLOW_CONSOLE_PORT", "0")
+	t.Setenv("SNOWPLOW_CONSOLE_RESET", "true")
+	reset := false
+	micro := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/micro/good":
+			_, _ = w.Write([]byte(`[{"event":{"event_id":"e1","collector_tstamp":"2026-12-28T10:00:01Z"}}]`))
+		case "/micro/bad":
+			_, _ = w.Write([]byte(`[]`))
+		case "/micro/reset":
+			reset = true
+		}
+	}))
+	defer micro.Close()
+	address, err := url.Parse(micro.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	RootCmd.SetArgs([]string{"events", "sandbox", "dump"})
-	err := RootCmd.Execute()
+	captured, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = captured
+	t.Cleanup(func() { os.Stdout = stdout })
 
-	if err == nil || !strings.Contains(err.Error(), "port must be between 1 and 65535, got 0") {
-		t.Fatalf("the port from the environment was not used: %v", err)
+	RootCmd.SetArgs([]string{"events", "sandbox", "dump", "--debug", "--port", address.Port()})
+	err = RootCmd.Execute()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	printed, err := os.ReadFile(captured.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"status":"valid","time":"2026-12-28T10:00:01Z","event_id":"e1"}` + "\n"
+	if string(printed) != want {
+		t.Fatalf("printed %q, want %q", printed, want)
+	}
+	if reset {
+		t.Fatal("Micro was reset without --reset")
 	}
 }

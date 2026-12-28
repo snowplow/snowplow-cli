@@ -11,8 +11,6 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package events
 
 import (
-	"github.com/snowplow/snowplow-cli/internal/config"
-	snplog "github.com/snowplow/snowplow-cli/internal/logging"
 	"github.com/snowplow/snowplow-cli/internal/micro"
 	"github.com/spf13/cobra"
 )
@@ -41,17 +39,6 @@ With --reset, an event that arrives while the others are being written is lost.`
   $ snowplow-cli events sandbox dump --reset`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		err := snplog.InitLogging(cmd)
-		if err != nil {
-			return err
-		}
-		err = config.InitConsoleConfigForSetup(cmd)
-		if err != nil {
-			return err
-		}
-		return snplog.InitLogging(cmd)
-	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		port, err := cmd.Flags().GetInt("port")
 		if err != nil {
