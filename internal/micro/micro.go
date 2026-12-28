@@ -117,11 +117,19 @@ func loadSources(opts Options, f *feed) (sources, error) {
 	return src, nil
 }
 
-func Run(ctx context.Context, opts Options) error {
-	if opts.Port < 1 || opts.Port > 65535 {
-		return fmt.Errorf("port must be between 1 and 65535, got %d", opts.Port)
+func checkPort(port int) error {
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("port must be between 1 and 65535, got %d", port)
 	}
-	_, err := exec.LookPath("docker")
+	return nil
+}
+
+func Run(ctx context.Context, opts Options) error {
+	err := checkPort(opts.Port)
+	if err != nil {
+		return err
+	}
+	_, err = exec.LookPath("docker")
 	if err != nil {
 		return fmt.Errorf("docker is needed to run Snowplow Micro: %w", err)
 	}

@@ -48,6 +48,14 @@ type specCheck struct {
 	} `json:"errors"`
 }
 
+func (c specCheck) messages() []string {
+	var messages []string
+	for _, e := range c.Errors {
+		messages = append(messages, e.Message)
+	}
+	return messages
+}
+
 type list []string
 
 func (l list) String() string {
@@ -81,11 +89,8 @@ func describeEvent(line string) (eventReport, bool) {
 
 	var mismatches list
 	for _, check := range event.Checks {
-		if check.IsValid {
-			continue
-		}
-		for _, e := range check.Errors {
-			mismatches = append(mismatches, e.Message)
+		if !check.IsValid {
+			mismatches = append(mismatches, check.messages()...)
 		}
 	}
 	if len(mismatches) > 0 {

@@ -20,9 +20,11 @@ var sandboxCmd = &cobra.Command{
 
 Snowplow Micro is a small Snowplow pipeline. It receives events, validates them and keeps
 them in memory, and never sends them to your real pipeline.`,
-	Example: `  $ snowplow-cli events sandbox start`,
+	Example: `  $ snowplow-cli events sandbox start
+  $ snowplow-cli events sandbox dump`,
 }
 
 func init() {
 	sandboxCmd.AddCommand(sandboxStartCmd)
+	sandboxCmd.AddCommand(sandboxDumpCmd)
 }

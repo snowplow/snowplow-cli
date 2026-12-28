@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,43 @@ func startMicro(t *testing.T, dataStructures string, dataProducts string) string
 		t.Fatal(err)
 	}
 	return collector
+}
+
+func TestDump_ReadsEventsFromMicro(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "click.yaml"), clickDataStructure)
+	collector := startMicro(t, dir, filepath.Join(dir, "no-tracking-plans"))
+	address, err := url.Parse(collector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(address.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sendClick(t, collector, `{"label":"buy"}`)
+	waitForCounts(t, collector, receivedCounts{Good: 1, Bad: 0})
+	sendClick(t, collector, `{"label":"a label that is too long"}`)
+	waitForCounts(t, collector, receivedCounts{Good: 1, Bad: 1})
+
+	var got []string
+	for _, line := range dumpLines(t, DumpOptions{Port: port, Reset: true}) {
+		var record eventRecord
+		err := json.Unmarshal([]byte(line), &record)
+		if err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		got = append(got, string(record.Status)+" "+record.Schema+" "+string(record.Data)+" "+strings.Join(record.Errors, "; "))
+	}
+	want := []string{
+		`valid iglu:com.acme/click/jsonschema/1-0-2 {"label":"buy"} `,
+		`failed iglu:com.acme/click/jsonschema/1-0-2 {"label":"a label that is too long"} iglu:com.acme/click/jsonschema/1-0-2: $.label: may only be 10 characters long`,
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatal(diff)
+	}
+	waitForCounts(t, collector, receivedCounts{Good: 0, Bad: 0})
 }
 
 func TestRun_AppliesSchemaEditsInMicro(t *testing.T) {
