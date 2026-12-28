@@ -17,6 +17,7 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -54,7 +55,7 @@ func (r ReferencedDataStructures) EnsurePublished(ctx context.Context, c *consol
 	if err != nil {
 		return err
 	}
-	published, err := publishedStates(deployed, referenced)
+	published, err := r.publishedStates(deployed, referenced)
 	if err != nil {
 		return err
 	}
@@ -85,16 +86,19 @@ func (r ReferencedDataStructures) EnsurePublished(ctx context.Context, c *consol
 	return r.publishToProd(ctx, c, notOnProd)
 }
 
-func publishedStates(deployed *console.SchemaDeployCheckProvider, referenced []util.LocalDataStructure) ([]publishedDataStructure, error) {
+func (r ReferencedDataStructures) publishedStates(deployed *console.SchemaDeployCheckProvider, referenced []util.LocalDataStructure) ([]publishedDataStructure, error) {
 	states := []publishedDataStructure{}
 	for _, ds := range referenced {
 		devHash, onDev, err := deployed.DeployedContentHash(ds.Uri, console.DEV)
 		if err != nil {
 			return nil, err
 		}
-		prodHash, onProd, err := deployed.DeployedContentHash(ds.Uri, console.PROD)
-		if err != nil {
-			return nil, err
+		prodHash, onProd := "", false
+		if r.Target == console.PROD || !onDev {
+			prodHash, onProd, err = deployed.DeployedContentHash(ds.Uri, console.PROD)
+			if err != nil {
+				return nil, err
+			}
 		}
 		states = append(states, publishedDataStructure{
 			local:    ds,
@@ -186,14 +190,21 @@ func (r ReferencedDataStructures) sameAsPublished(published []publishedDataStruc
 }
 
 func shellQuoted(files []string) string {
-	plain := regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
+	return quotedFor(runtime.GOOS, files)
+}
+
+func quotedFor(goos string, files []string) string {
+	plain := regexp.MustCompile(`^[A-Za-z0-9_./\\:-]+$`)
 	quoted := []string{}
 	for _, file := range files {
-		if plain.MatchString(file) {
+		switch {
+		case plain.MatchString(file):
 			quoted = append(quoted, file)
-			continue
+		case goos == "windows":
+			quoted = append(quoted, `"`+file+`"`)
+		default:
+			quoted = append(quoted, "'"+strings.ReplaceAll(file, "'", `'\''`)+"'")
 		}
-		quoted = append(quoted, "'"+strings.ReplaceAll(file, "'", `'\''`)+"'")
 	}
 	return strings.Join(quoted, " ")
 }

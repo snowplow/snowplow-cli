@@ -294,10 +294,11 @@ func TestReferencedDataStructures_EnsurePublished_Sync(t *testing.T) {
 				"refer to them by their iglu uri instead of a file",
 		},
 		{
-			name:    "sync, what prod holds does not matter",
+			name:    "sync, what prod holds does not matter and is not asked for",
 			target:  console.DEV,
 			listing: []string{checkoutInTest(devInTest("1-0-1")), cartInTest(devInTest("1-0-0"))},
 			history: map[string]string{"hash-checkout": `[{"version": "1-0-1", "env": "PROD", "contentHash": "before-the-change"}]`},
+			failOn:  "/deployments",
 		},
 		{
 			name:    "sync, everything on dev",
@@ -571,13 +572,22 @@ func TestReferencedDataStructures_EnsurePublished_AnnotatesFilesThatDiffer(t *te
 	}
 }
 
-func Test_shellQuoted(t *testing.T) {
-	got := shellQuoted([]string{"data-structures/com.acme/click_2.yaml", "data structures/cart.yaml", "it's/cart.yaml", "$HOME/cart.yaml"})
-	want := `data-structures/com.acme/click_2.yaml 'data structures/cart.yaml' 'it'\''s/cart.yaml' '$HOME/cart.yaml'`
-	if got != want {
-		t.Errorf("unexpected quoting\nwant: %s\ngot:  %s", want, got)
+func Test_quotedFor(t *testing.T) {
+	files := []string{"data-structures/com.acme/click_2.yaml", "data structures/cart.yaml", "it's/cart.yaml", "$HOME/cart.yaml"}
+
+	posix := quotedFor("linux", files)
+	wantPosix := `data-structures/com.acme/click_2.yaml 'data structures/cart.yaml' 'it'\''s/cart.yaml' '$HOME/cart.yaml'`
+	if posix != wantPosix {
+		t.Errorf("unexpected quoting\nwant: %s\ngot:  %s", wantPosix, posix)
 	}
-	if shellQuoted(nil) != "" {
-		t.Errorf("expected nothing for no files, got %q", shellQuoted(nil))
+
+	windows := quotedFor("windows", []string{`data-structures\com.acme\click.yaml`, `C:\tracking\data structures\cart.yaml`})
+	wantWindows := `data-structures\com.acme\click.yaml "C:\tracking\data structures\cart.yaml"`
+	if windows != wantWindows {
+		t.Errorf("unexpected quoting for cmd.exe\nwant: %s\ngot:  %s", wantWindows, windows)
+	}
+
+	if quotedFor("linux", nil) != "" || shellQuoted([]string{"a.yaml"}) != "a.yaml" {
+		t.Errorf("expected no quotes where none are needed, got %q and %q", quotedFor("linux", nil), shellQuoted([]string{"a.yaml"}))
 	}
 }
