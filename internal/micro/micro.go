@@ -188,9 +188,18 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return unlessStopped(ctx, err)
 	}
-	err = unlessStopped(ctx, supervise(ctx, micro, src, f, server))
+	started, err := supervise(ctx, micro, src, f, server)
+	err = unlessStopped(ctx, err)
 	if err != nil || opts.Dump == "" {
 		return err
+	}
+	return dumpOnExit(ctx, opts, started)
+}
+
+func dumpOnExit(ctx context.Context, opts Options, started bool) error {
+	if !started {
+		slog.Warn("stopped before Micro was ready, no events were written", "file", opts.Dump)
+		return nil
 	}
 	return Dump(context.WithoutCancel(ctx), DumpOptions{Port: opts.Port, Output: opts.Dump}, io.Discard)
 }
@@ -204,7 +213,7 @@ func unlessStopped(ctx context.Context, err error) error {
 	}
 }
 
-func supervise(ctx context.Context, micro container, src sources, f *feed, server feedServer) error {
+func supervise(ctx context.Context, micro container, src sources, f *feed, server feedServer) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -224,25 +233,27 @@ func supervise(ctx context.Context, micro container, src sources, f *feed, serve
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
+	started := false
 	for {
 		select {
 		case err := <-exited:
 			if errors.Is(err, errMicroStopped) {
 				logs.replayQuiet()
 			}
-			return describeExit(err, f.reached.Load(), server.url)
+			return started, describeExit(err, f.reached.Load(), server.url)
 		case err := <-server.failed:
-			return err
+			return started, err
 		case err := <-ready:
 			ready = nil
 			if err == nil {
+				started = true
 				address := fmt.Sprintf("http://localhost:%d", micro.port)
 				slog.Info("Micro is ready", "collector", address, "ui", address+"/micro/ui")
 			}
 		case <-ticker.C:
 			changed, err := src.refresh(f)
 			if err != nil {
-				return err
+				return started, err
 			}
 			logChanges(changed)
 		}

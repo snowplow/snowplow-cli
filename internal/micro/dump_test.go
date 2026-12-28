@@ -12,6 +12,7 @@ package micro
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -362,5 +363,38 @@ func TestRun_KeepsThePreviousDumpWhenItCannotStart(t *testing.T) {
 	}
 	if string(got) != "previous" {
 		t.Fatalf("the previous dump was changed to %q", got)
+	}
+}
+
+func TestDumpOnExit_WritesEventsOnlyWhenMicroWasReady(t *testing.T) {
+	fake := newFakeMicro(t, goodEvents(), emptyEventList)
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+
+	cases := map[string]struct {
+		started bool
+		want    string
+	}{
+		"ready":     {true, clickOutput + "\n" + viewOutput + "\n"},
+		"not ready": {false, "previous"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "events.jsonl")
+			writeFile(t, file, "previous")
+
+			err := dumpOnExit(stopped, Options{Port: fake.port, Dump: file}, c.started)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(c.want, string(got)); diff != "" {
+				t.Fatal(diff)
+			}
+		})
 	}
 }
