@@ -11,7 +11,9 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package download
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -71,19 +73,43 @@ func refsRelativeTo(dir string, written map[string]model.DataStructure) (localRe
 }
 
 func isInside(path string, dir string) (bool, error) {
-	absPath, err := filepath.Abs(path)
+	realPathOfPath, err := realPath(path)
 	if err != nil {
 		return false, err
 	}
-	absDir, err := filepath.Abs(dir)
+	realPathOfDir, err := realPath(dir)
 	if err != nil {
 		return false, err
 	}
-	rel, err := filepath.Rel(absDir, absPath)
+	rel, err := filepath.Rel(realPathOfDir, realPathOfPath)
 	if err != nil {
 		return false, err
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)), nil
+}
+
+func realPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return realPathOfWhatExists(abs)
+}
+
+func realPathOfWhatExists(abs string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(abs)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return resolved, err
+	}
+	parent := filepath.Dir(abs)
+	if parent == abs {
+		return abs, nil
+	}
+	resolvedParent, err := realPathOfWhatExists(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolvedParent, filepath.Base(abs)), nil
 }
 
 func remoteSaToLocal(remoteSa console.RemoteSourceApplication, refs localRefs) model.SourceAppData {

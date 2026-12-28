@@ -85,17 +85,29 @@ func Test_downloadDataStructures(t *testing.T) {
 func Test_downloadDataStructures_RefusesTrackingPlansInsideTheDataStructuresFolder(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
+	if err := os.MkdirAll(filepath.Join(root, "linked-schemas", "com.acme"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "linked-schemas", "com.acme"), filepath.Join(root, "plans-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "linked-schemas"), filepath.Join(root, "schemas-link")); err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]struct {
 		dataProducts   string
 		dataStructures string
 		refused        bool
 	}{
-		"inside":             {filepath.Join(root, "schemas", "com.acme"), filepath.Join(root, "schemas"), true},
-		"inside, relative":   {filepath.Join("schemas", "com.acme"), "./schemas", true},
-		"the same folder":    {filepath.Join(root, "schemas"), filepath.Join(root, "schemas"), true},
-		"next to it":         {filepath.Join(root, "data-products"), filepath.Join(root, "data-structures"), false},
-		"with a longer name": {filepath.Join(root, "schemas-tracking"), filepath.Join(root, "schemas"), false},
-		"around it":          {filepath.Join(root, "tracking"), filepath.Join(root, "tracking", "data-structures"), false},
+		"inside":                               {filepath.Join(root, "schemas", "com.acme"), filepath.Join(root, "schemas"), true},
+		"inside, relative":                     {filepath.Join("schemas", "com.acme"), "./schemas", true},
+		"inside through a link to the plans":   {filepath.Join(root, "plans-link"), filepath.Join(root, "linked-schemas"), true},
+		"inside through a link to the schemas": {filepath.Join(root, "linked-schemas", "com.acme", "plans"), filepath.Join(root, "schemas-link"), true},
+		"next to a link":                       {filepath.Join(root, "plans"), filepath.Join(root, "schemas-link"), false},
+		"the same folder":                      {filepath.Join(root, "schemas"), filepath.Join(root, "schemas"), true},
+		"next to it":                           {filepath.Join(root, "data-products"), filepath.Join(root, "data-structures"), false},
+		"with a longer name":                   {filepath.Join(root, "schemas-tracking"), filepath.Join(root, "schemas"), false},
+		"around it":                            {filepath.Join(root, "tracking"), filepath.Join(root, "tracking", "data-structures"), false},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -111,6 +123,39 @@ func Test_downloadDataStructures_RefusesTrackingPlansInsideTheDataStructuresFold
 				t.Errorf("expected the layout to be accepted, got %v %v", written, err)
 			}
 		})
+	}
+}
+
+func Test_realPath(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "deep", "tracking")
+	if err := os.MkdirAll(target, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, err := realPath(link)
+	if err != nil || resolved != target {
+		t.Errorf("expected the folder behind the link, got %s %v", resolved, err)
+	}
+	missing, err := realPath(filepath.Join(root, "not-there-yet"))
+	if err != nil || missing != filepath.Join(root, "not-there-yet") {
+		t.Errorf("expected a folder that is not there yet to be kept as it is, got %s %v", missing, err)
+	}
+	behindLink, err := realPath(filepath.Join(link, "not", "there-yet"))
+	if err != nil || behindLink != filepath.Join(target, "not", "there-yet") {
+		t.Errorf("expected the part that exists to be resolved, got %s %v", behindLink, err)
+	}
+	t.Chdir(root)
+	relative, err := realPath("link")
+	if err != nil || relative != target {
+		t.Errorf("expected a relative path to be resolved, got %s %v", relative, err)
 	}
 }
 
