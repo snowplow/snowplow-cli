@@ -58,7 +58,7 @@ func ValidateDataProductsWithClient(ctx context.Context, client *console.ApiClie
 		logger.Debug("validation", "msg", "concurrency set to < 1, increased to 1")
 	}
 
-	files, err := util.MaybeResourcesfromPaths(searchPaths)
+	files, err := ReadResourcesResolvingDataStructureRefs(ctx, searchPaths, basePath, ghOut)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func ValidateDataProductsWithClient(ctx context.Context, client *console.ApiClie
 		}
 		versionMismatches = nil
 
-		files, err = util.MaybeResourcesfromPaths(searchPaths)
+		files, err = ReadResourcesResolvingDataStructureRefs(ctx, searchPaths, basePath, ghOut)
 		if err != nil {
 			return err
 		}
@@ -96,7 +96,7 @@ func ValidateDataProductsAgainstBaseFromCmd(ctx context.Context, cmd *cobra.Comm
 func ValidateDataProductsAgainstBase(ctx context.Context, paths []string, basePath string, ghOut bool, baseRef string, fix bool) error {
 	logger := logging.LoggerFromContext(ctx)
 
-	files, err := util.MaybeResourcesfromPaths(paths)
+	files, err := ReadResourcesResolvingDataStructureRefs(ctx, paths, basePath, ghOut)
 	if err != nil {
 		return err
 	}
@@ -126,7 +126,7 @@ func ValidateDataProductsAgainstBase(ctx context.Context, paths []string, basePa
 		}
 		versionMismatches = nil
 
-		files, err = util.MaybeResourcesfromPaths(paths)
+		files, err = ReadResourcesResolvingDataStructureRefs(ctx, paths, basePath, ghOut)
 		if err != nil {
 			return err
 		}

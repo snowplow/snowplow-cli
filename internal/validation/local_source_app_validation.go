@@ -13,12 +13,12 @@ package validation
 import (
 	_ "embed"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"github.com/snowplow/snowplow-cli/internal/console"
 	"github.com/snowplow/snowplow-cli/internal/model"
+	"github.com/snowplow/snowplow-cli/internal/util"
 )
 
 //go:embed schema/source-application.json
@@ -67,16 +67,11 @@ func ValidateSAEntitiesCardinalities(sa model.SourceApp) DPValidations {
 	return result
 }
 
-func validIgluUri(uri string) bool {
-	uriRegex := regexp.MustCompile("^iglu:[a-zA-Z0-9-_.]+/[a-zA-Z0-9-_]+/[a-zA-Z0-9-_]+/[0-9]+-[0-9]+-[0-9]+$")
-	return uriRegex.MatchString(uri)
-}
-
 func checkSchemaDeployed(sdc console.SchemaDeployChecker, i int, key string, uri string) (string, []string) {
 	result := []string{}
 	errorPath := fmt.Sprintf("/data/entities/%s/%d/source", key, i)
 
-	if !validIgluUri(uri) {
+	if !util.IsIgluUri(uri) {
 		return errorPath, append(
 			result,
 			"invalid iglu uri should follow the format iglu:vendor/name/format/version, eg: iglu:io.snowplow/login/jsonschema/1-0-0",

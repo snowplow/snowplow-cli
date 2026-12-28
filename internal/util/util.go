@@ -55,7 +55,7 @@ func DataStructuresFromPaths(paths []string) (map[string]model.DataStructure, er
 
 	for k := range files {
 		if slices.Index(exts, filepath.Ext(k)) != -1 {
-			d, err := dataStructureFromFileName(k)
+			d, err := ReadDataStructureFile(k)
 			if err != nil {
 				return nil, errors.Join(err, fmt.Errorf("file: %s", k))
 			} else {
@@ -71,7 +71,7 @@ func DataStructuresFromPaths(paths []string) (map[string]model.DataStructure, er
 	return ds, nil
 }
 
-func dataStructureFromFileName(f string) (*model.DataStructure, error) {
+func ReadDataStructureFile(f string) (*model.DataStructure, error) {
 	file, err := os.Open(f)
 	if err != nil {
 		return nil, err
@@ -83,8 +83,13 @@ func dataStructureFromFileName(f string) (*model.DataStructure, error) {
 		return nil, err
 	}
 
+	return parseDataStructure(filepath.Ext(file.Name()), body)
+}
+
+func parseDataStructure(ext string, body []byte) (*model.DataStructure, error) {
 	ds := model.DataStructure{}
-	switch filepath.Ext(file.Name()) {
+	var err error
+	switch ext {
 	case ".json":
 		err = kjson.Unmarshal(body, &ds)
 	case ".yaml", ".yml":

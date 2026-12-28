@@ -39,17 +39,17 @@ func runDpWorkflow(cmd *cobra.Command, args []string, action dpAction) {
 	concurrentReq = limitConcurrencyAndLogChange(concurrentReq)
 	searchPaths := searchPathsOrDefaultAndLogIt(args)
 
-	files, err := util.MaybeResourcesfromPaths(searchPaths)
-	if err != nil {
-		snplog.LogFatal(err)
-	}
-
 	basePath, err := os.Getwd()
 	if err != nil {
 		snplog.LogFatal(err)
 	}
 
 	cnx := context.Background()
+
+	files, err := validation.ReadResourcesResolvingDataStructureRefs(cnx, searchPaths, basePath, ghOut)
+	if err != nil {
+		snplog.LogFatal(err)
+	}
 
 	c, err := console.NewApiClient(cnx, host, apiKeyId, apiKeySecret, org)
 	if err != nil {

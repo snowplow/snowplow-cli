@@ -36,6 +36,14 @@ type sources struct {
 	eventSpecs *watched[[]eventSpec]
 }
 
+func newSources(dataStructures []string, dataProducts []string) sources {
+	schemas := newWatched(dataStructures, parseDataStructure)
+	return sources{
+		schemas:    schemas,
+		eventSpecs: newWatched(dataProducts, dataProductParser(schemas)),
+	}
+}
+
 type changes struct {
 	updated    []schemaKey
 	removed    []schemaKey
@@ -53,6 +61,7 @@ func (s sources) refresh(f *feed) (changes, error) {
 		result.problems = append(result.problems, duplicates...)
 		result.updated, result.removed = next.changesSince(*f.schemas.Load())
 		f.schemas.Store(&next)
+		s.eventSpecs.forget()
 	}
 
 	changed, problems = s.eventSpecs.poll()
@@ -102,10 +111,7 @@ func logChanges(c changes) {
 }
 
 func loadSources(opts Options, f *feed) (sources, error) {
-	src := sources{
-		schemas:    newWatched(opts.DataStructures, parseDataStructure),
-		eventSpecs: newWatched(opts.DataProducts, parseDataProduct),
-	}
+	src := newSources(opts.DataStructures, opts.DataProducts)
 	initial, err := src.refresh(f)
 	if err != nil {
 		return src, err

@@ -35,11 +35,7 @@ func loadedSources(t *testing.T) (sources, *feed, string, string) {
 	writeFile(t, dsFile, clickDataStructure)
 	writeFile(t, dpFile, shopDataProduct)
 
-	src := sources{
-		schemas:    newWatched([]string{dsDir}, parseDataStructure),
-		eventSpecs: newWatched([]string{dpDir}, parseDataProduct),
-	}
-	return src, newFeed(newIgluCentral("http://unused.invalid")), dsFile, dpFile
+	return newSources([]string{dsDir}, []string{dpDir}), newFeed(newIgluCentral("http://unused.invalid")), dsFile, dpFile
 }
 
 func TestRefresh_PublishesFilesToTheFeed(t *testing.T) {
@@ -106,16 +102,86 @@ func TestRefresh_PublishesEditsToTheFeed(t *testing.T) {
 	}
 }
 
+func TestRefresh_FollowsTheVersionOfAReferencedDataStructure(t *testing.T) {
+	src, f, dsFile, dpFile := loadedSources(t)
+	writeFile(t, dpFile, strings.Replace(shopDataProduct, "source: iglu:com.acme/click/jsonschema/1-0-0", "source: {$ref: ../data-structures/com.acme/click.yaml}", 1))
+	_, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, specs, _ := get(t, f.handler(), "/event-specs.json", nil)
+	if !strings.Contains(specs, `"schemaKey":"iglu:com.acme/click/jsonschema/1-0-2"`) {
+		t.Fatalf("event specs: %s", specs)
+	}
+
+	writeFile(t, dsFile, strings.Replace(clickDataStructure, "version: 1-0-2", "version: 1-0-10", 1))
+	got, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.eventSpecs == nil || *got.eventSpecs != 2 || len(got.problems) != 0 {
+		t.Fatalf("expected the event specifications to follow the data structure, got %+v", got)
+	}
+	_, specs, _ = get(t, f.handler(), "/event-specs.json", nil)
+	if !strings.Contains(specs, `"schemaKey":"iglu:com.acme/click/jsonschema/1-0-10"`) {
+		t.Fatalf("event specs: %s", specs)
+	}
+
+	got, err = src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(changes{}, got, cmp.AllowUnexported(changes{})); diff != "" {
+		t.Fatalf("nothing changed on disk: %s", diff)
+	}
+}
+
+func TestRefresh_ResolvesRefsOnlyToDataStructuresItServes(t *testing.T) {
+	src, f, dsFile, dpFile := loadedSources(t)
+	withRef := strings.Replace(shopDataProduct, "source: iglu:com.acme/click/jsonschema/1-0-0", "source: {$ref: ../data-structures/com.acme/click.yaml}", 1)
+	writeFile(t, dpFile, withRef)
+	_, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, dsFile, strings.Replace(clickDataStructure, "version: 1-0-2", "version: 1-0-10\n  type: nonsense", 1))
+	writeFile(t, dpFile, strings.Replace(withRef, "name: Click buy", "name: Click to buy", 1))
+	got, err := src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.eventSpecs == nil || len(got.problems) != 1 || !strings.Contains(got.problems[0].Error(), "click.yaml") {
+		t.Fatalf("expected the tracking plan edit to load and the data structure to be refused, got %+v", got)
+	}
+	_, specs, _ := get(t, f.handler(), "/event-specs.json", nil)
+	if !strings.Contains(specs, `"name":"Click to buy"`) || !strings.Contains(specs, `"schemaKey":"iglu:com.acme/click/jsonschema/1-0-2"`) {
+		t.Fatalf("expected the event specification to stay on the version that is served, got %s", specs)
+	}
+
+	outside := filepath.Join(filepath.Dir(filepath.Dir(dpFile)), "elsewhere", "click.yaml")
+	writeFile(t, outside, clickDataStructure)
+	writeFile(t, dpFile, strings.Replace(withRef, "../data-structures/com.acme/click.yaml", "../elsewhere/click.yaml", 1))
+	got, err = src.refresh(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "/data/eventSpecifications/0/event/source: could not read data structure file ../elsewhere/click.yaml: it is not one of the data structures served to Micro"
+	if len(got.problems) != 1 || !strings.Contains(got.problems[0].Error(), want) {
+		t.Fatalf("expected a ref outside the served folders to be refused, got %+v", got.problems)
+	}
+}
+
 func TestRefresh_KeepsServingLastValidVersions(t *testing.T) {
 	dir := t.TempDir()
 	dsFile := filepath.Join(dir, "ds", "click.yaml")
 	dpFile := filepath.Join(dir, "dp", "shop.yaml")
 	writeFile(t, dsFile, clickDataStructure)
 	writeFile(t, dpFile, shopDataProduct)
-	src := sources{
-		schemas:    newWatched([]string{filepath.Join(dir, "ds")}, parseDataStructure),
-		eventSpecs: newWatched([]string{filepath.Join(dir, "dp")}, parseDataProduct),
-	}
+	src := newSources([]string{filepath.Join(dir, "ds")}, []string{filepath.Join(dir, "dp")})
 	f := newFeed(newIgluCentral("http://unused.invalid"))
 	_, err := src.refresh(f)
 	if err != nil {
@@ -147,10 +213,7 @@ func TestRefresh_ReportsRemovedAndDuplicateDataStructures(t *testing.T) {
 	second := filepath.Join(dir, "b.yaml")
 	writeFile(t, first, clickDataStructure)
 	writeFile(t, second, clickDataStructure)
-	src := sources{
-		schemas:    newWatched([]string{dir}, parseDataStructure),
-		eventSpecs: newWatched[[]eventSpec](nil, parseDataProduct),
-	}
+	src := newSources([]string{dir}, nil)
 	f := newFeed(newIgluCentral(central.URL))
 
 	got, err := src.refresh(f)

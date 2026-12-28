@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/snowplow/snowplow-cli/internal/model"
 	"gopkg.in/yaml.v3"
 	kjson "k8s.io/apimachinery/pkg/util/json"
 )
@@ -71,7 +73,104 @@ func MaybeResourcesAtMergeBase(ctx context.Context, dir string, ref string, sear
 		maps.Copy(files, found)
 	}
 
+	err = ResolveDataStructureRefs(files, dataStructureReaderAtMergeBase(ctx, topLevel, mergeBase)).Err()
+	if err != nil {
+		return nil, fmt.Errorf("could not resolve data structure references at %s, where the branch started from %s: %w", mergeBase, ref, err)
+	}
+
 	return files, nil
+}
+
+func dataStructureReaderAtMergeBase(ctx context.Context, topLevel string, mergeBase string) DataStructureReader {
+	return func(file string) (*model.DataStructure, error) {
+		relPath, err := filepath.Rel(topLevel, file)
+		if err != nil {
+			return nil, err
+		}
+		if relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("path %s is outside the git repository %s", file, topLevel)
+		}
+		gitPath := filepath.ToSlash(relPath)
+
+		blobPath, found, err := blobPathAtMergeBase(ctx, topLevel, mergeBase, gitPath)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("%s at %s: %w", gitPath, mergeBase, fs.ErrNotExist)
+		}
+
+		body, err := runGit(ctx, topLevel, "show", fmt.Sprintf("%s:%s", mergeBase, blobPath))
+		if err != nil {
+			return nil, err
+		}
+		return parseDataStructure(filepath.Ext(gitPath), []byte(body))
+	}
+}
+
+func blobPathAtMergeBase(ctx context.Context, topLevel string, mergeBase string, gitPath string) (string, bool, error) {
+	mode, objectType, listed, err := lsTreeEntryAtMergeBase(ctx, topLevel, mergeBase, gitPath)
+	if err != nil {
+		return "", false, err
+	}
+	if listed && mode != "120000" {
+		return gitPath, objectType == "blob", nil
+	}
+	return followLinksAtMergeBase(ctx, topLevel, mergeBase, gitPath)
+}
+
+func lsTreeEntryAtMergeBase(ctx context.Context, topLevel string, mergeBase string, gitPath string) (string, string, bool, error) {
+	out, err := runGit(ctx, topLevel, "ls-tree", "-z", mergeBase, "--", gitPath)
+	if err != nil {
+		return "", "", false, err
+	}
+	mode, objectType, _, listed := parseLsTreeEntry(strings.TrimSuffix(out, "\x00"))
+	return mode, objectType, listed, nil
+}
+
+func followLinksAtMergeBase(ctx context.Context, topLevel string, mergeBase string, gitPath string) (string, bool, error) {
+	pending := strings.Split(gitPath, "/")
+	resolved := ""
+	objectType := "tree"
+	for links := 0; len(pending) > 0; {
+		if objectType != "tree" {
+			return "", false, nil
+		}
+		candidate := path.Join(resolved, pending[0])
+		pending = pending[1:]
+		mode, entryType, listed, err := lsTreeEntryAtMergeBase(ctx, topLevel, mergeBase, candidate)
+		if err != nil {
+			return "", false, err
+		}
+		if !listed {
+			return "", false, nil
+		}
+		if mode != "120000" {
+			resolved, objectType = candidate, entryType
+			continue
+		}
+
+		links++
+		if links > 5 {
+			return "", false, nil
+		}
+		target, err := runGit(ctx, topLevel, "show", fmt.Sprintf("%s:%s", mergeBase, candidate))
+		if err != nil {
+			return "", false, err
+		}
+		if path.IsAbs(target) {
+			return "", false, nil
+		}
+		next := path.Clean(path.Join(path.Dir(candidate), target))
+		if next == ".." || strings.HasPrefix(next, "../") {
+			return "", false, nil
+		}
+		if next != "." {
+			pending = append(strings.Split(next, "/"), pending...)
+		}
+		resolved, objectType = "", "tree"
+	}
+	return resolved, objectType == "blob", nil
 }
 
 func evalSymlinksRelativeToRepo(topLevel string, searchPath string) (string, error) {

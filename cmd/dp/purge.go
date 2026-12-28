@@ -14,11 +14,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 
 	"github.com/snowplow/snowplow-cli/internal/console"
 	snplog "github.com/snowplow/snowplow-cli/internal/logging"
 	"github.com/snowplow/snowplow-cli/internal/release"
 	"github.com/snowplow/snowplow-cli/internal/util"
+	"github.com/snowplow/snowplow-cli/internal/validation"
 	"github.com/spf13/cobra"
 )
 
@@ -62,12 +64,17 @@ If no directory is provided then defaults to 'data-products' in the current dire
 
 		searchPaths = append(searchPaths, args...)
 
-		files, err := util.MaybeResourcesfromPaths(searchPaths)
+		basePath, err := os.Getwd()
 		if err != nil {
 			snplog.LogFatal(err)
 		}
 
 		cnx := context.Background()
+
+		files, err := validation.ReadResourcesResolvingDataStructureRefs(cnx, searchPaths, basePath, false)
+		if err != nil {
+			snplog.LogFatal(err)
+		}
 
 		c, err := console.NewApiClient(cnx, host, apiKeyId, apiKeySecret, org)
 		if err != nil {

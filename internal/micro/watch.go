@@ -100,6 +100,10 @@ func (w *watched[T]) poll() (bool, []error) {
 	return changed, problems
 }
 
+func (w *watched[T]) forget() {
+	clear(w.stamps)
+}
+
 func (w *watched[T]) files() []string {
 	return slices.Sorted(maps.Keys(w.good))
 }

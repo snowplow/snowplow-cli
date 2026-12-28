@@ -17,6 +17,7 @@ import (
 	"github.com/snowplow/snowplow-cli/internal/console"
 	"github.com/snowplow/snowplow-cli/internal/logging"
 	"github.com/snowplow/snowplow-cli/internal/model"
+	"github.com/snowplow/snowplow-cli/internal/util"
 )
 
 func Validate(ctx context.Context, c *console.ApiClient, files map[string]map[string]any, searchPaths []string, basePath string, ghOut bool, validateAll bool, changedIdToFile map[string]string, versionMismatches []model.EventSpecVersionMismatch, concurrency int) error {
@@ -45,33 +46,12 @@ func Validate(ctx context.Context, c *console.ApiClient, files map[string]map[st
 
 	logger.Debug("validation", "msg", "from", "paths", searchPaths, "files", possibleFiles)
 
-	err = lookup.SlogValidations(ctx, basePath)
+	err = lookup.report(ctx, basePath, ghOut)
 	if err != nil {
 		return err
 	}
 
-	if ghOut {
-		err := lookup.GhAnnotateValidations(basePath)
-		if err != nil {
-			logging.LogFatal(err)
-		}
-	}
-
-	numErrors := lookup.ValidationErrorCount()
-
-	if numErrors > 0 {
-		return fmt.Errorf("validation failed %d errors", numErrors)
-	} else {
-		dpCount := 0
-		for range lookup.DataProducts {
-			dpCount++
-		}
-		saCount := 0
-		for range lookup.SourceApps {
-			saCount++
-		}
-		logger.Info("validation", "msg", "success", "data products found", dpCount, "source applications found", saCount)
-	}
+	logger.Info("validation", "msg", "success", "data products found", len(lookup.DataProducts), "source applications found", len(lookup.SourceApps))
 
 	return nil
 }
@@ -93,7 +73,18 @@ func ValidateLocal(ctx context.Context, files map[string]map[string]any, searchP
 
 	logger.Debug("validation", "msg", "from", "paths", searchPaths, "files", possibleFiles)
 
-	err = lookup.SlogValidations(ctx, basePath)
+	err = lookup.report(ctx, basePath, ghOut)
+	if err != nil {
+		return err
+	}
+
+	logger.Info("validation", "msg", "success", "data products found", len(lookup.DataProducts), "source applications found", len(lookup.SourceApps))
+
+	return nil
+}
+
+func (lookup *DPLookup) report(ctx context.Context, basePath string, ghOut bool) error {
+	err := lookup.SlogValidations(ctx, basePath)
 	if err != nil {
 		return err
 	}
@@ -106,20 +97,35 @@ func ValidateLocal(ctx context.Context, files map[string]map[string]any, searchP
 	}
 
 	numErrors := lookup.ValidationErrorCount()
-
 	if numErrors > 0 {
 		return fmt.Errorf("validation failed %d errors", numErrors)
-	} else {
-		dpCount := 0
-		for range lookup.DataProducts {
-			dpCount++
-		}
-		saCount := 0
-		for range lookup.SourceApps {
-			saCount++
-		}
-		logger.Info("validation", "msg", "success", "data products found", dpCount, "source applications found", saCount)
 	}
 
 	return nil
+}
+
+func ReadResourcesResolvingDataStructureRefs(ctx context.Context, paths []string, basePath string, ghOut bool) (map[string]map[string]any, error) {
+	files, err := util.MaybeResourcesfromPaths(paths)
+	if err != nil {
+		return nil, err
+	}
+
+	problems := util.ResolveDataStructureRefs(files, util.ReadDataStructureFile)
+	if len(problems) == 0 {
+		return files, nil
+	}
+
+	lookup := &DPLookup{Validations: map[string]DPValidations{}}
+	for _, p := range problems {
+		v := lookup.Validations[p.File]
+		v.concat(DPValidations{ErrorsWithPaths: map[string][]string{p.Path: {p.Message}}})
+		lookup.Validations[p.File] = v
+	}
+
+	err = lookup.report(ctx, basePath, ghOut)
+	if err != nil {
+		return nil, err
+	}
+
+	return nil, problems.Err()
 }
