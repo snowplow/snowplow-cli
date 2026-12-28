@@ -135,7 +135,7 @@ func checkWritable(path string) error {
 	return file.Close()
 }
 
-func Run(ctx context.Context, opts Options) error {
+func checkCanStart(opts Options) error {
 	err := checkPort(opts.Port)
 	if err != nil {
 		return err
@@ -149,6 +149,14 @@ func Run(ctx context.Context, opts Options) error {
 	_, err = exec.LookPath("docker")
 	if err != nil {
 		return fmt.Errorf("docker is needed to run Snowplow Micro: %w", err)
+	}
+	return nil
+}
+
+func Run(ctx context.Context, opts Options) error {
+	err := checkCanStart(opts)
+	if err != nil {
+		return err
 	}
 
 	f := newFeed(newIgluCentral(igluCentralURL))
@@ -177,7 +185,11 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return unlessStopped(ctx, err)
 	}
+	keepEvents := false
 	defer func() {
+		if keepEvents {
+			return
+		}
 		err := micro.remove(ctx)
 		if err != nil {
 			slog.Warn("could not remove the Micro container", "error", err)
@@ -193,7 +205,12 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil || opts.Dump == "" {
 		return err
 	}
-	return dumpOnExit(ctx, opts, started)
+	err = dumpOnExit(ctx, opts, started)
+	if err != nil {
+		keepEvents = true
+		return fmt.Errorf("could not write the events, Micro keeps running with them until the next start on this port, retry with 'snowplow-cli events sandbox dump --port %d --output FILE': %w", opts.Port, err)
+	}
+	return nil
 }
 
 func dumpOnExit(ctx context.Context, opts Options, started bool) error {
