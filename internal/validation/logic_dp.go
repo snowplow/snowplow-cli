@@ -20,7 +20,7 @@ import (
 	"github.com/snowplow/snowplow-cli/internal/util"
 )
 
-func Validate(ctx context.Context, c *console.ApiClient, files map[string]map[string]any, searchPaths []string, basePath string, ghOut bool, validateAll bool, changedIdToFile map[string]string, versionMismatches []model.EventSpecVersionMismatch, concurrency int) error {
+func Validate(ctx context.Context, c *console.ApiClient, files map[string]map[string]any, localByFile map[string]util.LocalDataStructures, searchPaths []string, basePath string, ghOut bool, validateAll bool, changedIdToFile map[string]string, versionMismatches []model.EventSpecVersionMismatch, concurrency int) error {
 	logger := logging.LoggerFromContext(ctx)
 
 	possibleFiles := []string{}
@@ -33,11 +33,11 @@ func Validate(ctx context.Context, c *console.ApiClient, files map[string]map[st
 		return err
 	}
 
-	compatChecker := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
-		return console.CompatCheck(ctx, c, event, entities)
+	compatChecker := func(event console.CompatCheckable, entities []console.CompatCheckable, sourceSchemas []map[string]any) (*console.CompatResult, error) {
+		return console.CompatCheck(ctx, c, event, entities, sourceSchemas)
 	}
 
-	lookup, err := NewDPLookup(compatChecker, schemaResolver, files, changedIdToFile, validateAll, concurrency)
+	lookup, err := NewDPLookup(compatChecker, schemaResolver, files, changedIdToFile, validateAll, concurrency, localByFile)
 	if err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func ValidateLocal(ctx context.Context, files map[string]map[string]any, searchP
 		possibleFiles = append(possibleFiles, n)
 	}
 
-	lookup, err := NewDPLookup(nil, nil, files, map[string]string{}, false, 1)
+	lookup, err := NewDPLookup(nil, nil, files, map[string]string{}, false, 1, nil)
 	if err != nil {
 		return err
 	}
@@ -104,15 +104,15 @@ func (lookup *DPLookup) report(ctx context.Context, basePath string, ghOut bool)
 	return nil
 }
 
-func ReadResourcesResolvingDataStructureRefs(ctx context.Context, paths []string, basePath string, ghOut bool) (map[string]map[string]any, error) {
+func ReadResourcesResolvingDataStructureRefs(ctx context.Context, paths []string, basePath string, ghOut bool) (map[string]map[string]any, map[string]util.LocalDataStructures, error) {
 	files, err := util.MaybeResourcesfromPaths(paths)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	problems := util.ResolveDataStructureRefs(files, util.ReadDataStructureFile)
+	localByFile, problems := util.ResolveDataStructureRefs(files, util.ReadDataStructureFile)
 	if len(problems) == 0 {
-		return files, nil
+		return files, localByFile, nil
 	}
 
 	lookup := &DPLookup{Validations: map[string]DPValidations{}}
@@ -124,8 +124,8 @@ func ReadResourcesResolvingDataStructureRefs(ctx context.Context, paths []string
 
 	err = lookup.report(ctx, basePath, ghOut)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return nil, problems.Err()
+	return nil, nil, problems.Err()
 }

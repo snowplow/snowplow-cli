@@ -71,7 +71,7 @@ If no directory is provided then defaults to 'data-products' in the current dire
 
 		cnx := context.Background()
 
-		files, err := validation.ReadResourcesResolvingDataStructureRefs(cnx, searchPaths, basePath, false)
+		files, _, err := validation.ReadResourcesResolvingDataStructureRefs(cnx, searchPaths, basePath, false)
 		if err != nil {
 			snplog.LogFatal(err)
 		}

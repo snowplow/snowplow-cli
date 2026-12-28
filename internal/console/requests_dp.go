@@ -203,9 +203,9 @@ type CompatCheckable struct {
 	Schema map[string]any `json:"schema"`
 }
 
-type CompatChecker = func(event CompatCheckable, entities []CompatCheckable) (*CompatResult, error)
+type CompatChecker = func(event CompatCheckable, entities []CompatCheckable, sourceSchemas []map[string]any) (*CompatResult, error)
 
-func CompatCheck(cnx context.Context, client *ApiClient, event CompatCheckable, entities []CompatCheckable) (*CompatResult, error) {
+func CompatCheck(cnx context.Context, client *ApiClient, event CompatCheckable, entities []CompatCheckable, sourceSchemas []map[string]any) (*CompatResult, error) {
 	realArgs := map[string]any{
 		"spec": map[string]any{
 			"event": event,
@@ -218,6 +218,9 @@ func CompatCheck(cnx context.Context, client *ApiClient, event CompatCheckable, 
 			"status":  "draft",
 			"version": "0",
 		},
+	}
+	if len(sourceSchemas) > 0 {
+		realArgs["sourceSchemas"] = sourceSchemas
 	}
 
 	body, err := json.Marshal(realArgs)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/snowplow/snowplow-cli/internal/console"
 	"github.com/snowplow/snowplow-cli/internal/model"
+	"github.com/snowplow/snowplow-cli/internal/util"
 )
 
 type result struct {
@@ -26,7 +27,7 @@ type result struct {
 	pathLookup map[string]string
 }
 
-func ValidateDPEventSpecCompat(cc console.CompatChecker, concurrency int, dp model.DataProduct) DPValidations {
+func ValidateDPEventSpecCompat(cc console.CompatChecker, concurrency int, dp model.DataProduct, local util.LocalDataStructures) DPValidations {
 	v := DPValidations{
 		Errors:            []string{},
 		ErrorsWithPaths:   map[string][]string{},
@@ -40,6 +41,7 @@ func ValidateDPEventSpecCompat(cc console.CompatChecker, concurrency int, dp mod
 
 	for i, spec := range dp.Data.EventSpecifications {
 		event, entities, pathLookup := eventSpecCompatCheckables(i, spec)
+		sourceSchemas := localSourceSchemas(i, spec, local)
 
 		if event == nil {
 			if len(entities) > 0 {
@@ -53,16 +55,16 @@ func ValidateDPEventSpecCompat(cc console.CompatChecker, concurrency int, dp mod
 		}
 
 		wg.Add(1)
-		go func(event console.CompatCheckable, entities []console.CompatCheckable, pathLookup map[string]string) {
+		go func(event console.CompatCheckable, entities []console.CompatCheckable, sourceSchemas []map[string]any, pathLookup map[string]string) {
 			defer wg.Done()
 
 			semaphore <- struct{}{}        // Acquire semaphore
 			defer func() { <-semaphore }() // Release semaphore
 
-			for _, res := range checkCompatWithConsole(cc, event, entities, pathLookup) {
+			for _, res := range checkCompatWithConsole(cc, event, entities, sourceSchemas, pathLookup) {
 				resultsChan <- res
 			}
-		}(*event, entities, pathLookup)
+		}(*event, entities, sourceSchemas, pathLookup)
 	}
 
 	go func() {
@@ -111,8 +113,36 @@ func eventSpecCompatCheckables(i int, spec model.EventSpec) (*console.CompatChec
 	return event, entities, pathLookup
 }
 
-func checkCompatWithConsole(cc console.CompatChecker, event console.CompatCheckable, entities []console.CompatCheckable, pathLookup map[string]string) []result {
-	cc_result, err := cc(event, entities)
+func localSourceSchemas(i int, spec model.EventSpec, local util.LocalDataStructures) []map[string]any {
+	paths := []string{}
+	if len(spec.Event.Schema) > 0 {
+		paths = append(paths, fmt.Sprintf("/data/eventSpecifications/%d/event/source", i))
+	}
+	for j, ent := range spec.Entities.Tracked {
+		if len(ent.Schema) > 0 {
+			paths = append(paths, fmt.Sprintf("/data/eventSpecifications/%d/entities/tracked/%d/source", i, j))
+		}
+	}
+	for j, ent := range spec.Entities.Enriched {
+		if len(ent.Schema) > 0 {
+			paths = append(paths, fmt.Sprintf("/data/eventSpecifications/%d/entities/enriched/%d/source", i, j))
+		}
+	}
+
+	var schemas []map[string]any
+	sent := map[string]bool{}
+	for _, path := range paths {
+		referenced, isLocal := local[path]
+		if isLocal && !sent[referenced.Uri] {
+			sent[referenced.Uri] = true
+			schemas = append(schemas, referenced.DataStructure.Data)
+		}
+	}
+	return schemas
+}
+
+func checkCompatWithConsole(cc console.CompatChecker, event console.CompatCheckable, entities []console.CompatCheckable, sourceSchemas []map[string]any, pathLookup map[string]string) []result {
+	cc_result, err := cc(event, entities, sourceSchemas)
 	if err != nil {
 		return []result{{
 			err: fmt.Errorf("unexpected error checking compatibility: %s", err.Error()),

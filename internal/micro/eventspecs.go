@@ -62,7 +62,8 @@ func parseDataProduct(file string, read util.DataStructureReader) ([]eventSpec, 
 		if resource["resourceType"] != util.DataProductResourceType {
 			return nil, false, nil
 		}
-		err = util.ResolveDataStructureRefs(resources, read).Err()
+		_, problems := util.ResolveDataStructureRefs(resources, read)
+		err = problems.Err()
 		if err != nil {
 			return nil, false, err
 		}

@@ -47,7 +47,7 @@ func Test_DPLookup_RelativePaths(t *testing.T) {
 		},
 	}
 
-	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1)
+	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func Test_DPLookup_EventSpecBadSourceApp(t *testing.T) {
 		},
 	}
 
-	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1)
+	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func Test_DPLookup_RefErrorsOrder(t *testing.T) {
 		},
 	}
 
-	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1)
+	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func Test_DPLookup_SourceAppWithoutRefSkipped(t *testing.T) {
 		},
 	}
 
-	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1)
+	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func Test_DPLookup_ExcludedSourceAppWithoutRefSkipped(t *testing.T) {
 		},
 	}
 
-	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1)
+	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func Test_DPLookup_ExcludedSourceAppInParent(t *testing.T) {
 		},
 	}
 
-	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1)
+	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,12 +347,12 @@ data:
 			}
 
 			var calls atomic.Int32
-			cc := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
+			cc := func(event console.CompatCheckable, entities []console.CompatCheckable, _ []map[string]any) (*console.CompatResult, error) {
 				calls.Add(1)
 				return &console.CompatResult{Status: "compatible"}, nil
 			}
 
-			lookup, err := NewDPLookup(cc, nil, map[string]map[string]any{file: dp}, tt.changed, tt.validateAll, 1)
+			lookup, err := NewDPLookup(cc, nil, map[string]map[string]any{file: dp}, tt.changed, tt.validateAll, 1, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -400,12 +400,12 @@ data:
 	}
 
 	var calls atomic.Int32
-	cc := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
+	cc := func(event console.CompatCheckable, entities []console.CompatCheckable, _ []map[string]any) (*console.CompatResult, error) {
 		calls.Add(1)
 		return &console.CompatResult{Status: "compatible"}, nil
 	}
 
-	lookup, err := NewDPLookup(cc, nil, map[string]map[string]any{file: dp}, nil, true, 1)
+	lookup, err := NewDPLookup(cc, nil, map[string]map[string]any{file: dp}, nil, true, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +461,7 @@ data:
 
 			sdc := &countingSdc{}
 
-			lookup, err := NewDPLookup(nil, sdc, map[string]map[string]any{file: sa}, nil, true, 1)
+			lookup, err := NewDPLookup(nil, sdc, map[string]map[string]any{file: sa}, nil, true, 1, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -493,7 +493,7 @@ func Test_DPLookup_Resolved(t *testing.T) {
 		},
 	}
 
-	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1)
+	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +519,7 @@ func Test_DPLookup_Ignored(t *testing.T) {
 		},
 	}
 
-	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1)
+	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1, nil)
 
 	if err != nil {
 		t.Fatal(err)
@@ -606,7 +606,7 @@ func Test_DPLookup_IgnoresOtherApiVersions(t *testing.T) {
 		input[fmt.Sprintf("somedir/v1-%d.yml", i)] = map[string]any{"apiVersion": "v1"}
 	}
 
-	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1)
+	lookup, err := NewDPLookup(nil, nil, input, nil, true, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

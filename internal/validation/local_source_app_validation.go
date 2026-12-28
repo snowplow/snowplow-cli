@@ -107,24 +107,23 @@ func checkSchemaDeployed(sdc console.SchemaDeployChecker, i int, key string, uri
 	)
 }
 
-func ValidateSAEntitiesSchemaDeployed(sdc console.SchemaDeployChecker, sa model.SourceApp) DPValidations {
+func ValidateSAEntitiesSchemaDeployed(sdc console.SchemaDeployChecker, sa model.SourceApp, local util.LocalDataStructures) DPValidations {
 	errors := map[string][]string{}
 
 	if sa.Data.Entities == nil {
 		return DPValidations{}
 	}
 
-	for i, e := range sa.Data.Entities.Tracked {
-		path, err := checkSchemaDeployed(sdc, i, "tracked", e.Source)
-		if len(err) > 0 {
-			errors[path] = err
-		}
-	}
-
-	for i, e := range sa.Data.Entities.Enriched {
-		path, err := checkSchemaDeployed(sdc, i, "enriched", e.Source)
-		if len(err) > 0 {
-			errors[path] = err
+	entities := map[string][]model.SchemaRef{"tracked": sa.Data.Entities.Tracked, "enriched": sa.Data.Entities.Enriched}
+	for key, list := range entities {
+		for i, e := range list {
+			if _, isLocal := local[fmt.Sprintf("/data/entities/%s/%d/source", key, i)]; isLocal {
+				continue
+			}
+			path, err := checkSchemaDeployed(sdc, i, key, e.Source)
+			if len(err) > 0 {
+				errors[path] = err
+			}
 		}
 	}
 

@@ -73,7 +73,8 @@ func MaybeResourcesAtMergeBase(ctx context.Context, dir string, ref string, sear
 		maps.Copy(files, found)
 	}
 
-	err = ResolveDataStructureRefs(files, dataStructureReaderAtMergeBase(ctx, topLevel, mergeBase)).Err()
+	_, problems := ResolveDataStructureRefs(files, dataStructureReaderAtMergeBase(ctx, topLevel, mergeBase))
+	err = problems.Err()
 	if err != nil {
 		return nil, fmt.Errorf("could not resolve data structure references at %s, where the branch started from %s: %w", mergeBase, ref, err)
 	}

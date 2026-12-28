@@ -46,7 +46,7 @@ func runDpWorkflow(cmd *cobra.Command, args []string, action dpAction) {
 
 	cnx := context.Background()
 
-	files, err := validation.ReadResourcesResolvingDataStructureRefs(cnx, searchPaths, basePath, ghOut)
+	files, _, err := validation.ReadResourcesResolvingDataStructureRefs(cnx, searchPaths, basePath, ghOut)
 	if err != nil {
 		snplog.LogFatal(err)
 	}
@@ -63,7 +63,7 @@ func runDpWorkflow(cmd *cobra.Command, args []string, action dpAction) {
 
 	release.LockChanged(changes, managedFrom)
 
-	err = validation.Validate(cnx, c, files, searchPaths, basePath, ghOut, false, changes.IdToFileName, changes.VersionMismatches, concurrentReq)
+	err = validation.Validate(cnx, c, files, nil, searchPaths, basePath, ghOut, false, changes.IdToFileName, changes.VersionMismatches, concurrentReq)
 	if err != nil {
 		snplog.LogFatal(err)
 	}
