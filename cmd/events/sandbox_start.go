@@ -31,7 +31,8 @@ a data structure is used from the next event, an event specification within a se
 Schemas that are not on disk come from Iglu Central.
 
 Each received event is logged with the event specifications it matches. Events that fail
-validation are logged with the reason. The Micro UI shows the full events.
+validation are logged with the reason. To see what is inside the events, use the Micro UI
+or 'snowplow-cli events sandbox dump'.
 
 Requires Docker. Stop with Ctrl+C.`,
 	Example: `  $ snowplow-cli events sandbox start
