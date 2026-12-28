@@ -12,7 +12,9 @@ package micro
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -334,6 +336,87 @@ func TestDump_FailsWhenMicroCannotBeRead(t *testing.T) {
 			err := Dump(t.Context(), DumpOptions{Port: c.port}, new(bytes.Buffer))
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestRun_FailsBeforeStartWhenTheDumpCannotBeWritten(t *testing.T) {
+	err := Run(t.Context(), Options{Port: 9090, Dump: filepath.Join(t.TempDir(), "missing", "events.jsonl")})
+	if err == nil || !strings.Contains(err.Error(), "events.jsonl") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRun_KeepsThePreviousDumpWhenItCannotStart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "events.jsonl")
+	writeFile(t, file, "previous")
+	t.Setenv("PATH", "")
+
+	err := Run(t.Context(), Options{Port: 9090, Dump: file})
+	if err == nil || !strings.Contains(err.Error(), "docker is needed") {
+		t.Fatalf("got %v", err)
+	}
+
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "previous" {
+		t.Fatalf("the previous dump was changed to %q", got)
+	}
+}
+
+func TestSaveEvents(t *testing.T) {
+	fake := newFakeMicro(t, goodEvents(), emptyEventList)
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	errLogs := errors.New("docker logs broke")
+	written := clickOutput + "\n" + viewOutput + "\n"
+
+	cases := map[string]struct {
+		port     int
+		started  bool
+		stopErr  error
+		noDump   bool
+		wantFile string
+		wantKeep bool
+		wantErrs []string
+	}{
+		"stopped by the user":         {port: fake.port, started: true, wantFile: written},
+		"stopped before it was ready": {port: fake.port, wantFile: "previous"},
+		"no dump asked":               {port: fake.port, started: true, stopErr: errLogs, noDump: true, wantFile: "previous", wantErrs: []string{"docker logs broke"}},
+		"lost the logs":               {port: fake.port, started: true, stopErr: errLogs, wantFile: written, wantErrs: []string{"docker logs broke"}},
+		"failed before it was ready":  {port: fake.port, stopErr: errLogs, wantFile: "previous", wantErrs: []string{"docker logs broke"}},
+		"dump failed":                 {port: freePort(t), started: true, wantFile: "previous", wantKeep: true, wantErrs: []string{"events sandbox dump --port"}},
+		"lost the logs, dump failed":  {port: freePort(t), started: true, stopErr: errLogs, wantFile: "previous", wantKeep: true, wantErrs: []string{"docker logs broke", "events sandbox dump --port"}},
+		"Micro died":                  {port: freePort(t), started: true, stopErr: errMicroStopped, wantFile: "previous", wantErrs: []string{errMicroStopped.Error()}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "events.jsonl")
+			writeFile(t, file, "previous")
+			opts := Options{Port: c.port, Dump: file}
+			if c.noDump {
+				opts.Dump = ""
+			}
+
+			keep, err := saveEvents(stopped, opts, c.started, c.stopErr)
+
+			if keep != c.wantKeep || (err == nil) != (len(c.wantErrs) == 0) {
+				t.Fatalf("keep=%v err=%v", keep, err)
+			}
+			for _, want := range c.wantErrs {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("got %v, want %q", err, want)
+				}
+			}
+			got, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(c.wantFile, string(got)); diff != "" {
+				t.Fatal(diff)
 			}
 		})
 	}

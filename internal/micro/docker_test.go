@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -93,6 +94,18 @@ func waitForCounts(t *testing.T, collector string, want receivedCounts) {
 
 func startMicro(t *testing.T, dataStructures string, dataProducts string) string {
 	t.Helper()
+	collector, stop := startMicroWithDump(t, dataStructures, dataProducts, "")
+	t.Cleanup(func() {
+		err := stop()
+		if err != nil {
+			t.Errorf("Run failed: %v", err)
+		}
+	})
+	return collector
+}
+
+func startMicroWithDump(t *testing.T, dataStructures string, dataProducts string, dump string) (string, func() error) {
+	t.Helper()
 	if os.Getenv("SNOWPLOW_CLI_DOCKER_TESTS") == "" {
 		t.Skip("set SNOWPLOW_CLI_DOCKER_TESTS=1 to run the tests that start Snowplow Micro in Docker")
 	}
@@ -102,15 +115,13 @@ func startMicro(t *testing.T, dataStructures string, dataProducts string) string
 	ctx, stop := context.WithCancel(t.Context())
 	stopped := make(chan error, 1)
 	go func() {
-		stopped <- Run(ctx, Options{Image: DefaultImage, Port: port, DataStructures: []string{dataStructures}, DataProducts: []string{dataProducts}})
+		stopped <- Run(ctx, Options{Image: DefaultImage, Port: port, DataStructures: []string{dataStructures}, DataProducts: []string{dataProducts}, Dump: dump})
 	}()
-	t.Cleanup(func() {
+	stopAndWait := sync.OnceValue(func() error {
 		stop()
-		err := <-stopped
-		if err != nil {
-			t.Errorf("Run failed: %v", err)
-		}
+		return <-stopped
 	})
+	t.Cleanup(func() { _ = stopAndWait() })
 
 	starting, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -118,7 +129,63 @@ func startMicro(t *testing.T, dataStructures string, dataProducts string) string
 	if err != nil {
 		t.Fatal(err)
 	}
-	return collector
+	return collector, stopAndWait
+}
+
+func TestRun_WritesReceivedEventsOnExit(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "click.yaml"), clickDataStructure)
+	dump := filepath.Join(dir, "events.jsonl")
+	collector, stop := startMicroWithDump(t, dir, filepath.Join(dir, "no-tracking-plans"), dump)
+
+	sendClick(t, collector, `{"label":"buy"}`)
+	waitForCounts(t, collector, receivedCounts{Good: 1, Bad: 0})
+	err := stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	written, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record eventRecord
+	err = json.Unmarshal(written, &record)
+	if err != nil {
+		t.Fatalf("%s: %v", written, err)
+	}
+	if diff := cmp.Diff(`{"label":"buy"}`, string(record.Data)); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
+func TestRun_KeepsMicroWhenTheEventsCannotBeWritten(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "click.yaml"), clickDataStructure)
+	output := filepath.Join(dir, "output")
+	err := os.Mkdir(output, 0755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector, stop := startMicroWithDump(t, dir, filepath.Join(dir, "no-tracking-plans"), filepath.Join(output, "events.jsonl"))
+	address, err := url.Parse(collector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = forceRemove(context.WithoutCancel(t.Context()), "snowplow-cli-micro-"+address.Port()) })
+	sendClick(t, collector, `{"label":"buy"}`)
+	waitForCounts(t, collector, receivedCounts{Good: 1, Bad: 0})
+	err = os.RemoveAll(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = stop()
+
+	if err == nil || !strings.Contains(err.Error(), "events sandbox dump --port "+address.Port()) {
+		t.Fatalf("got %v", err)
+	}
+	waitForCounts(t, collector, receivedCounts{Good: 1, Bad: 0})
 }
 
 func TestDump_ReadsEventsFromMicro(t *testing.T) {
