@@ -11,7 +11,6 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package download
 
 import (
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -454,23 +453,12 @@ func dataStructureInTest(schemaType string, name string, version string) model.D
 }
 
 func Test_refsRelativeTo(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := t.TempDir()
 	written := map[string]model.DataStructure{
 		filepath.Join(root, "data-structures", "com.acme", "click.yaml"):                 dataStructureInTest("event", "click", "1-0-1"),
 		filepath.Join(root, "data-structures", "com.acme", "click-2.yaml"):               dataStructureInTest("event", "click", "1-0-1"),
 		filepath.Join(root, "data-structures", "com.acme", "view.yaml"):                  dataStructureInTest("event", "view", "3-0-0"),
 		filepath.Join(root, "data-products", "data-structures", "com.acme", "user.yaml"): dataStructureInTest("entity", "user", "2-0-0"),
-	}
-	for file := range written {
-		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, nil, 0644); err != nil {
-			t.Fatal(err)
-		}
 	}
 
 	fromDataProducts, err := refsRelativeTo(filepath.Join(root, "data-products"), written)
@@ -505,19 +493,10 @@ func Test_refsRelativeTo(t *testing.T) {
 		t.Error("expected an error for a data structure whose self cannot be read")
 	}
 
-	missing := map[string]model.DataStructure{filepath.Join(root, "missing.yaml"): dataStructureInTest("event", "missing", "1-0-0")}
-	_, err = refsRelativeTo(root, missing)
-	if err == nil {
-		t.Error("expected an error for a file that was not written")
-	}
-
-	link := filepath.Join(root, "link")
-	if err := os.Symlink(filepath.Join(root, "data-structures", "com.acme"), link); err != nil {
-		t.Fatal(err)
-	}
-	behindLink, err := refsRelativeTo(filepath.Join(root, "data-products"), map[string]model.DataStructure{filepath.Join(link, "click.yaml"): dataStructureInTest("event", "click", "1-0-1")})
-	if err != nil || behindLink["iglu:com.acme/click/jsonschema/1-0-1"].ref != "../data-structures/com.acme/click.yaml" {
-		t.Errorf("expected the ref to lead to the file behind the link, got %v %v", behindLink, err)
+	t.Chdir(root)
+	relative, err := refsRelativeTo("data-products", map[string]model.DataStructure{filepath.Join("data-structures", "com.acme", "click.yaml"): dataStructureInTest("event", "click", "1-0-1")})
+	if err != nil || relative["iglu:com.acme/click/jsonschema/1-0-1"].ref != "../data-structures/com.acme/click.yaml" {
+		t.Errorf("expected relative folders to work, got %v %v", relative, err)
 	}
 }
 

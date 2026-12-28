@@ -11,9 +11,7 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package download
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -42,6 +40,10 @@ func (refs localRefs) sourceFile(uri string, schemaType string) string {
 
 func refsRelativeTo(dir string, written map[string]model.DataStructure) (localRefs, error) {
 	refs := localRefs{}
+	from, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
 	for _, file := range slices.Sorted(maps.Keys(written)) {
 		ds := written[file]
 		data, err := ds.ParseData()
@@ -52,11 +54,11 @@ func refsRelativeTo(dir string, written map[string]model.DataStructure) (localRe
 		if _, seen := refs[uri]; seen {
 			continue
 		}
-		to, err := filepath.EvalSymlinks(file)
+		to, err := filepath.Abs(file)
 		if err != nil {
 			return nil, err
 		}
-		ref, err := filepath.Rel(dir, to)
+		ref, err := filepath.Rel(from, to)
 		if err != nil {
 			return nil, err
 		}
@@ -68,33 +70,20 @@ func refsRelativeTo(dir string, written map[string]model.DataStructure) (localRe
 	return refs, nil
 }
 
-func realPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
+func isInside(path string, dir string) (bool, error) {
+	absPath, err := filepath.Abs(path)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	return realPathOfWhatExists(abs)
-}
-
-func realPathOfWhatExists(abs string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(abs)
-	if !errors.Is(err, fs.ErrNotExist) {
-		return resolved, err
-	}
-	parent := filepath.Dir(abs)
-	if parent == abs {
-		return abs, nil
-	}
-	resolvedParent, err := realPathOfWhatExists(parent)
+	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	return filepath.Join(resolvedParent, filepath.Base(abs)), nil
-}
-
-func isInside(path string, dir string) bool {
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	rel, err := filepath.Rel(absDir, absPath)
+	if err != nil {
+		return false, err
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)), nil
 }
 
 func remoteSaToLocal(remoteSa console.RemoteSourceApplication, refs localRefs) model.SourceAppData {

@@ -38,19 +38,15 @@ func DownloadDataProductsAndRelatedResources(files util.Files, cnx context.Conte
 		versionedDpIds = dataProductsDeclaringVersions(readExistingResourcesLoggingUnreadable(root))
 	}
 
-	dataProductsDir, err := realPath(files.DataProductsLocation)
+	written, err := downloadDataStructures(cnx, client, files, isPlain)
 	if err != nil {
 		return err
 	}
-	written, err := downloadDataStructures(cnx, client, files, dataProductsDir, isPlain)
+	saRefs, err := refsRelativeTo(filepath.Join(files.DataProductsLocation, files.SourceAppsLocation), written)
 	if err != nil {
 		return err
 	}
-	saRefs, err := refsRelativeTo(filepath.Join(dataProductsDir, files.SourceAppsLocation), written)
-	if err != nil {
-		return err
-	}
-	dpRefs, err := refsRelativeTo(dataProductsDir, written)
+	dpRefs, err := refsRelativeTo(files.DataProductsLocation, written)
 	if err != nil {
 		return err
 	}
@@ -88,15 +84,15 @@ func DownloadDataProductsAndRelatedResources(files util.Files, cnx context.Conte
 	return nil
 }
 
-func downloadDataStructures(cnx context.Context, client *console.ApiClient, files util.Files, dataProductsDir string, isPlain bool) (map[string]model.DataStructure, error) {
+func downloadDataStructures(cnx context.Context, client *console.ApiClient, files util.Files, isPlain bool) (map[string]model.DataStructure, error) {
 	if files.DataStructuresLocation == "" {
 		return nil, nil
 	}
-	dataStructuresDir, err := realPath(files.DataStructuresLocation)
+	inside, err := isInside(files.DataProductsLocation, files.DataStructuresLocation)
 	if err != nil {
 		return nil, err
 	}
-	if isInside(dataProductsDir, dataStructuresDir) {
+	if inside {
 		return nil, fmt.Errorf("the tracking plans folder %s cannot be inside the data structures folder %s", files.DataProductsLocation, files.DataStructuresLocation)
 	}
 	dss, err := GetDataStructuresWithOptions(cnx, client, false, nil, false)

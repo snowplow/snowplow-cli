@@ -53,18 +53,15 @@ func Test_downloadDataStructures(t *testing.T) {
 	ctx := context.Background()
 
 	notAsked := &dataStructuresTransport{}
-	written, err := downloadDataStructures(ctx, clientInTest(notAsked), util.Files{ExtentionPreference: "yaml"}, t.TempDir(), true)
+	written, err := downloadDataStructures(ctx, clientInTest(notAsked), util.Files{ExtentionPreference: "yaml"}, true)
 	if err != nil || written != nil || notAsked.requests != 0 {
 		t.Errorf("expected nothing to be downloaded without a folder for data structures, got %v %v after %d requests", written, err, notAsked.requests)
 	}
 
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := t.TempDir()
 	dir := filepath.Join(root, "data-structures")
 	tracking := filepath.Join(root, "data-products")
-	written, err = downloadDataStructures(ctx, clientInTest(&dataStructuresTransport{}), util.Files{DataStructuresLocation: dir, ExtentionPreference: "yaml"}, tracking, true)
+	written, err = downloadDataStructures(ctx, clientInTest(&dataStructuresTransport{}), util.Files{DataProductsLocation: tracking, DataStructuresLocation: dir, ExtentionPreference: "yaml"}, true)
 	file := filepath.Join(dir, "com.acme", "click.yaml")
 	if err != nil || len(written) != 1 || written[file].Meta.SchemaType != "event" {
 		t.Fatalf("expected the data structure to be written to %s, got %v %v", file, written, err)
@@ -73,13 +70,13 @@ func Test_downloadDataStructures(t *testing.T) {
 		t.Errorf("expected %s on disk: %v", file, err)
 	}
 
-	written, err = downloadDataStructures(ctx, clientInTest(&dataStructuresTransport{failListing: true}), util.Files{DataStructuresLocation: dir, ExtentionPreference: "yaml"}, tracking, true)
+	written, err = downloadDataStructures(ctx, clientInTest(&dataStructuresTransport{failListing: true}), util.Files{DataProductsLocation: tracking, DataStructuresLocation: dir, ExtentionPreference: "yaml"}, true)
 	if err == nil || written != nil {
 		t.Errorf("expected the failed listing to be reported, got %v %v", written, err)
 	}
 
 	notAFolder := filepath.Join(dir, "com.acme", "click.yaml")
-	written, err = downloadDataStructures(ctx, clientInTest(&dataStructuresTransport{}), util.Files{DataStructuresLocation: notAFolder, ExtentionPreference: "yaml"}, tracking, true)
+	written, err = downloadDataStructures(ctx, clientInTest(&dataStructuresTransport{}), util.Files{DataProductsLocation: tracking, DataStructuresLocation: notAFolder, ExtentionPreference: "yaml"}, true)
 	if err == nil || written != nil {
 		t.Errorf("expected a folder that cannot be written to be reported, got %v %v", written, err)
 	}
@@ -87,12 +84,14 @@ func Test_downloadDataStructures(t *testing.T) {
 
 func Test_downloadDataStructures_RefusesTrackingPlansInsideTheDataStructuresFolder(t *testing.T) {
 	root := t.TempDir()
+	t.Chdir(root)
 	cases := map[string]struct {
 		dataProducts   string
 		dataStructures string
 		refused        bool
 	}{
 		"inside":             {filepath.Join(root, "schemas", "com.acme"), filepath.Join(root, "schemas"), true},
+		"inside, relative":   {filepath.Join("schemas", "com.acme"), "./schemas", true},
 		"the same folder":    {filepath.Join(root, "schemas"), filepath.Join(root, "schemas"), true},
 		"next to it":         {filepath.Join(root, "data-products"), filepath.Join(root, "data-structures"), false},
 		"with a longer name": {filepath.Join(root, "schemas-tracking"), filepath.Join(root, "schemas"), false},
@@ -103,12 +102,7 @@ func Test_downloadDataStructures_RefusesTrackingPlansInsideTheDataStructuresFold
 			transport := &dataStructuresTransport{}
 			files := util.Files{DataProductsLocation: c.dataProducts, DataStructuresLocation: c.dataStructures, ExtentionPreference: "yaml"}
 
-			dataProductsDir, err := realPath(c.dataProducts)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			written, err := downloadDataStructures(context.Background(), clientInTest(transport), files, dataProductsDir, true)
+			written, err := downloadDataStructures(context.Background(), clientInTest(transport), files, true)
 
 			if c.refused && (err == nil || written != nil || transport.requests != 0 || !strings.Contains(err.Error(), "cannot be inside the data structures folder")) {
 				t.Errorf("expected the layout to be refused before any request, got %v %v after %d requests", written, err, transport.requests)
@@ -120,36 +114,72 @@ func Test_downloadDataStructures_RefusesTrackingPlansInsideTheDataStructuresFold
 	}
 }
 
-func Test_realPath(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(root, "deep", "tracking")
-	if err := os.MkdirAll(target, 0755); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
+const downloadableDataProducts = `{
+  "data": [{"id": "dp", "name": "shop", "status": "draft", "sourceApplications": ["sa"], "eventSpecs": [{"id": "es"}]}],
+  "includes": {"eventSpecs": [{"id": "es", "name": "Click", "status": "draft", "sourceApplications": ["sa"], "dataProductId": "dp",
+    "event": {"source": "iglu:com.acme/click/jsonschema/1-0-1"}, "entities": {"tracked": [], "enriched": []}}]}
+}`
 
-	resolved, err := realPath(link)
-	if err != nil || resolved != target {
-		t.Errorf("expected the folder behind the link, got %s %v", resolved, err)
+const downloadableSourceApps = `{"data": [{"id": "sa", "name": "web", "appIds": ["web"], "entities": {"tracked": [], "enriched": []}}]}`
+
+type everythingTransport struct {
+	dataStructuresTransport
+}
+
+func (m *everythingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	respond := func(body string) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	}
-	missing, err := realPath(filepath.Join(root, "not-there-yet"))
-	if err != nil || missing != filepath.Join(root, "not-there-yet") {
-		t.Errorf("expected a folder that is not there yet to be kept as it is, got %s %v", missing, err)
+	switch {
+	case strings.Contains(req.URL.Path, "/data-products/v2"):
+		return respond(downloadableDataProducts)
+	case strings.Contains(req.URL.Path, "/source-apps/v1"):
+		return respond(downloadableSourceApps)
 	}
-	behindLink, err := realPath(filepath.Join(link, "not", "there-yet"))
-	if err != nil || behindLink != filepath.Join(target, "not", "there-yet") {
-		t.Errorf("expected the part that exists to be resolved, got %s %v", behindLink, err)
+	return m.dataStructuresTransport.RoundTrip(req)
+}
+
+func Test_DownloadDataProductsAndRelatedResources_WritesRefsThatLeadToTheFiles(t *testing.T) {
+	root := t.TempDir()
+	behindLink := filepath.Join(root, "project", "nested")
+	if err := os.MkdirAll(behindLink, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(behindLink, filepath.Join(root, "work")); err != nil {
+		t.Fatal(err)
 	}
 	t.Chdir(root)
-	relative, err := realPath("link")
-	if err != nil || relative != target {
-		t.Errorf("expected a relative path to be resolved, got %s %v", relative, err)
+	cases := map[string]struct {
+		dataProducts   string
+		dataStructures string
+		ref            string
+	}{
+		"relative folders":              {"data-products", "./data-structures", "../data-structures/com.acme/click.yaml"},
+		"data structures in the plans":  {"tracking", filepath.Join("tracking", "schemas"), "./schemas/com.acme/click.yaml"},
+		"absolute folders":              {filepath.Join(root, "abs", "plans"), filepath.Join(root, "abs", "ds"), "../ds/com.acme/click.yaml"},
+		"plans behind a linked folder":  {filepath.Join(root, "work", "plans"), filepath.Join(root, "schemas"), "../../schemas/com.acme/click.yaml"},
+		"relative and absolute folders": {"mixed", filepath.Join(root, "mixed-ds"), "../mixed-ds/com.acme/click.yaml"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			files := util.Files{DataProductsLocation: c.dataProducts, SourceAppsLocation: "source-apps", ExtentionPreference: "yaml", ImagesLocation: "images", DataStructuresLocation: c.dataStructures}
+
+			err := DownloadDataProductsAndRelatedResources(files, context.Background(), clientInTest(&everythingTransport{}), true, false)
+			if err != nil {
+				t.Fatalf("download failed: %v", err)
+			}
+
+			written, err := os.ReadFile(filepath.Join(c.dataProducts, "shop.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(written), "$ref: "+c.ref+"\n") {
+				t.Fatalf("expected the ref %s, got:\n%s", c.ref, written)
+			}
+			if _, err := os.Stat(filepath.Join(c.dataProducts, filepath.FromSlash(c.ref))); err != nil {
+				t.Errorf("expected the ref to lead to the data structure from the folder as it was given: %v", err)
+			}
+		})
 	}
 }
 
