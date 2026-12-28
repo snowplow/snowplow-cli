@@ -84,7 +84,7 @@ func dataProductRequestCalls() []requestCall {
 			return err
 		}},
 		{"CompatCheck", "", func(ctx context.Context, c *ApiClient) error {
-			_, err := CompatCheck(ctx, c, CompatCheckable{}, nil)
+			_, err := CompatCheck(ctx, c, CompatCheckable{}, nil, nil)
 			return err
 		}},
 		{"CreateSourceApp", "", func(ctx context.Context, c *ApiClient) error {

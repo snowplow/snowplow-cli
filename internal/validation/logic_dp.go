@@ -20,7 +20,7 @@ import (
 	"github.com/snowplow/snowplow-cli/internal/util"
 )
 
-func Validate(ctx context.Context, c *console.ApiClient, files map[string]map[string]any, searchPaths []string, basePath string, ghOut bool, validateAll bool, changedIdToFile map[string]string, versionMismatches []model.EventSpecVersionMismatch, concurrency int) error {
+func Validate(ctx context.Context, c *console.ApiClient, files map[string]map[string]any, localByFile map[string]util.LocalDataStructures, searchPaths []string, basePath string, ghOut bool, validateAll bool, changedIdToFile map[string]string, versionMismatches []model.EventSpecVersionMismatch, concurrency int) error {
 	logger := logging.LoggerFromContext(ctx)
 
 	possibleFiles := []string{}
@@ -33,11 +33,15 @@ func Validate(ctx context.Context, c *console.ApiClient, files map[string]map[st
 		return err
 	}
 
-	compatChecker := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
-		return console.CompatCheck(ctx, c, event, entities)
+	checkers := func(file string) (console.CompatChecker, console.SchemaDeployChecker) {
+		local := localByFile[file]
+		compatChecker := func(event console.CompatCheckable, entities []console.CompatCheckable) (*console.CompatResult, error) {
+			return console.CompatCheck(ctx, c, event, entities, localSourceSchemas(local, event, entities))
+		}
+		return compatChecker, localFirstDeployChecker{local: local, console: schemaResolver}
 	}
 
-	lookup, err := NewDPLookup(compatChecker, schemaResolver, files, changedIdToFile, validateAll, concurrency)
+	lookup, err := newDPLookup(checkers, files, changedIdToFile, validateAll, concurrency)
 	if err != nil {
 		return err
 	}
@@ -104,15 +108,37 @@ func (lookup *DPLookup) report(ctx context.Context, basePath string, ghOut bool)
 	return nil
 }
 
-func ReadResourcesResolvingDataStructureRefs(ctx context.Context, paths []string, basePath string, ghOut bool) (map[string]map[string]any, error) {
+type localFirstDeployChecker struct {
+	local   util.LocalDataStructures
+	console console.SchemaDeployChecker
+}
+
+func (c localFirstDeployChecker) IsDSDeployed(uri string) (bool, []string, error) {
+	if _, isLocal := c.local[uri]; isLocal {
+		return true, nil, nil
+	}
+	return c.console.IsDSDeployed(uri)
+}
+
+func localSourceSchemas(local util.LocalDataStructures, event console.CompatCheckable, entities []console.CompatCheckable) []map[string]any {
+	var schemas []map[string]any
+	for _, checkable := range append([]console.CompatCheckable{event}, entities...) {
+		if referenced, isLocal := local[checkable.Source]; isLocal {
+			schemas = append(schemas, referenced.DataStructure.Data)
+		}
+	}
+	return schemas
+}
+
+func ReadResourcesResolvingDataStructureRefs(ctx context.Context, paths []string, basePath string, ghOut bool) (map[string]map[string]any, map[string]util.LocalDataStructures, error) {
 	files, err := util.MaybeResourcesfromPaths(paths)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	problems := util.ResolveDataStructureRefs(files, util.ReadDataStructureFile)
+	localByFile, problems := util.ResolveDataStructureRefs(files, util.ReadDataStructureFile)
 	if len(problems) == 0 {
-		return files, nil
+		return files, localByFile, nil
 	}
 
 	lookup := &DPLookup{Validations: map[string]DPValidations{}}
@@ -124,8 +150,8 @@ func ReadResourcesResolvingDataStructureRefs(ctx context.Context, paths []string
 
 	err = lookup.report(ctx, basePath, ghOut)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return nil, problems.Err()
+	return nil, nil, problems.Err()
 }

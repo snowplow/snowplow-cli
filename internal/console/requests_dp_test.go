@@ -566,3 +566,49 @@ func Test_DeleteEventSpec(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func Test_CompatCheck_SendsSourceSchemasOnlyWhenGiven(t *testing.T) {
+	var body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/msc/v1/organizations/orgid/event-specs/v1/compatibility" && r.Method == http.MethodPost {
+			b, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			body = string(b)
+
+			_, _ = io.WriteString(w, `{"status":"compatible","sources":[{"source":"iglu:com.acme/click/jsonschema/1-0-1","status":"compatible","properties":{}}]}`)
+			return
+		}
+		t.Errorf("Unexpected request, got: %s %s", r.Method, r.URL.Path)
+	}))
+	defer server.Close()
+
+	cnx := context.Background()
+	client := &ApiClient{Http: &http.Client{}, Jwt: "token", BaseUrl: server.URL + "/api/msc/v1/organizations/orgid"}
+	event := CompatCheckable{Source: "iglu:com.acme/click/jsonschema/1-0-1", Schema: map[string]any{"type": "object"}}
+	spec := `"spec":{"entities":{"tracked":[]},"event":{"source":"iglu:com.acme/click/jsonschema/1-0-1","schema":{"type":"object"}},"id":"312d3987-4874-498d-af6c-162ce0da39d7","name":"cli-compat-check","status":"draft","version":"0"}`
+
+	for _, none := range [][]map[string]any{nil, {}} {
+		_, err := CompatCheck(cnx, client, event, []CompatCheckable{}, none)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != `{`+spec+`}` {
+			t.Errorf("unexpected body without source schemas, got: %s", body)
+		}
+	}
+
+	local := map[string]any{"self": map[string]any{"vendor": "com.acme", "name": "click", "format": "jsonschema", "version": "1-0-1"}, "type": "object"}
+	result, err := CompatCheck(cnx, client, event, []CompatCheckable{}, []map[string]any{local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"sourceSchemas":[{"self":{"format":"jsonschema","name":"click","vendor":"com.acme","version":"1-0-1"},"type":"object"}],` + spec + `}`
+	if body != want {
+		t.Errorf("unexpected body with source schemas\nwant: %s\ngot:  %s", want, body)
+	}
+	if result.Status != CompatCompatible || len(result.Sources) != 1 {
+		t.Errorf("unexpected result: %+v", result)
+	}
+}

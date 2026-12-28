@@ -63,7 +63,14 @@ func (v *DPValidations) concat(r DPValidations) {
 	}
 }
 
+type fileCheckers func(file string) (console.CompatChecker, console.SchemaDeployChecker)
+
 func NewDPLookup(cc console.CompatChecker, sdc console.SchemaDeployChecker, dp map[string]map[string]any, changedIdToFile map[string]string, validateAll bool, concurrency int) (*DPLookup, error) {
+	sameForEveryFile := func(string) (console.CompatChecker, console.SchemaDeployChecker) { return cc, sdc }
+	return newDPLookup(sameForEveryFile, dp, changedIdToFile, validateAll, concurrency)
+}
+
+func newDPLookup(checkers fileCheckers, dp map[string]map[string]any, changedIdToFile map[string]string, validateAll bool, concurrency int) (*DPLookup, error) {
 	result := &DPLookup{
 		DataProducts: map[string]model.DataProduct{},
 		SourceApps:   map[string]model.SourceApp{},
@@ -83,6 +90,7 @@ func NewDPLookup(cc console.CompatChecker, sdc console.SchemaDeployChecker, dp m
 			continue
 		}
 
+		cc, sdc := checkers(f)
 		switch resourceType {
 		case "data-product":
 			result.Validations[f] = result.addDataProductAndValidateShapeAndCompat(cc, concurrency, f, maybeDp, validateAll || changedFiles[f])

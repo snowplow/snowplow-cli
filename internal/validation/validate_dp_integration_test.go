@@ -826,7 +826,7 @@ func TestSyncWorkflow_StoppedByVersionMismatchBeforeWriting(t *testing.T) {
 		t.Fatalf("expected the sync change set to carry 1 version mismatch, got %+v", changes.VersionMismatches)
 	}
 
-	err = Validate(ctx, mockClient, files, []string{tmpDir}, tmpDir, false, false, changes.IdToFileName, changes.VersionMismatches, 1)
+	err = Validate(ctx, mockClient, files, nil, []string{tmpDir}, tmpDir, false, false, changes.IdToFileName, changes.VersionMismatches, 1)
 	if err == nil || !strings.Contains(err.Error(), "validation failed") {
 		t.Fatalf("Expected the validation step of sync to fail, got: %v", err)
 	}

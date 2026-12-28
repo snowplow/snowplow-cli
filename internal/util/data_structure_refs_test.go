@@ -138,9 +138,37 @@ func Test_ResolveDataStructureRefs_ReplacesRefsWithIgluUris(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	problems := ResolveDataStructureRefs(files, ReadDataStructureFile)
+	localByFile, problems := ResolveDataStructureRefs(files, ReadDataStructureFile)
 	if len(problems) != 0 {
 		t.Fatalf("expected no problems, got %v", problems)
+	}
+
+	clickFile := filepath.Join(dir, "data-structures", "com.acme", "click.yaml")
+	userFile := filepath.Join(dir, "data-structures", "com.acme", "user.yaml")
+	productFile := filepath.Join(dir, "data-structures", "com.acme", "product.json")
+	wantLocal := map[string]map[string]string{
+		dpFile: {
+			"iglu:com.acme/click/jsonschema/1-0-2":   clickFile,
+			"iglu:com.acme/product/jsonschema/2-0-0": productFile,
+			"iglu:com.acme/user/jsonschema/1-1-0":    userFile,
+		},
+		saFile: {
+			"iglu:com.acme/product/jsonschema/2-0-0": productFile,
+			"iglu:com.acme/user/jsonschema/1-1-0":    userFile,
+		},
+	}
+	gotLocal := map[string]map[string]string{}
+	for file, local := range localByFile {
+		gotLocal[file] = map[string]string{}
+		for uri, referenced := range local {
+			gotLocal[file][uri] = referenced.File
+			if referenced.DataStructure.Data["type"] != "object" || referenced.DataStructure.Data["$schema"] == nil || referenced.DataStructure.Meta.SchemaType == "" {
+				t.Errorf("expected the whole data structure of the file for %s, got %v", uri, referenced.DataStructure)
+			}
+		}
+	}
+	if !reflect.DeepEqual(gotLocal, wantLocal) {
+		t.Errorf("unexpected local data structures\nwant: %v\ngot:  %v", wantLocal, gotLocal)
 	}
 
 	dp := files[dpFile]
@@ -256,7 +284,7 @@ data:
 			if err != nil {
 				t.Fatal(err)
 			}
-			problems := ResolveDataStructureRefs(files, ReadDataStructureFile)
+			_, problems := ResolveDataStructureRefs(files, ReadDataStructureFile)
 
 			if len(problems) != 1 {
 				t.Fatalf("expected one problem, got %v", problems)
@@ -298,8 +326,12 @@ data:
 	if err != nil {
 		t.Fatal(err)
 	}
-	problems := ResolveDataStructureRefs(files, ReadDataStructureFile)
+	localByFile, problems := ResolveDataStructureRefs(files, ReadDataStructureFile)
 
+	_, resolvedIsLocal := localByFile[first]["iglu:com.acme/click/jsonschema/1-0-0"]
+	if len(localByFile) != 1 || len(localByFile[first]) != 1 || !resolvedIsLocal {
+		t.Errorf("expected only the resolved data structure to be local, and only to the file that references it, got %v", localByFile)
+	}
 	want := DataStructureRefProblems{
 		{File: first, Path: "/data/eventSpecifications/0/event/source", Message: "data structure file ../ds/missing-one.yaml not found"},
 		{File: first, Path: "/data/eventSpecifications/2/event/source", Message: "data structure file ../ds/missing-two.yaml not found"},
@@ -330,7 +362,7 @@ func Test_ResolveDataStructureRefs_ReadsEachFileOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads := map[string]int{}
-	problems := ResolveDataStructureRefs(files, func(file string) (*model.DataStructure, error) {
+	_, problems := ResolveDataStructureRefs(files, func(file string) (*model.DataStructure, error) {
 		reads[file]++
 		return ReadDataStructureFile(file)
 	})
@@ -341,6 +373,36 @@ func Test_ResolveDataStructureRefs_ReadsEachFileOnce(t *testing.T) {
 	}
 	if len(problems) != 2 || problems[0].Message != problems[1].Message || problems[0].Message != "data structure file ../../ds/missing.yaml not found" {
 		t.Errorf("expected the missing file to be reported for both refs, got %v", problems)
+	}
+}
+
+func Test_ResolveDataStructureRefs_ReportsTwoFilesWithTheSameSchemaKeyInOneFile(t *testing.T) {
+	dir := t.TempDir()
+	writeInTest(t, filepath.Join(dir, "ds", "click.yaml"), dataStructureInTest("event", "click", "1-0-0"))
+	writeInTest(t, filepath.Join(dir, "ds", "copy.yaml"), dataStructureInTest("event", "click", "1-0-0"))
+	spec := "resourceType: data-product\ndata:\n  eventSpecifications:\n    - event:\n        source: {$ref: %s}\n    - event:\n        source: {$ref: %s}\n    - event:\n        source: {$ref: %s}\n"
+	both := filepath.Join(dir, "tracking", "both.yaml")
+	writeInTest(t, both, fmt.Sprintf(spec, "../ds/click.yaml", "../ds/./click.yaml", "../ds/copy.yaml"))
+	onlyCopy := filepath.Join(dir, "tracking", "only-copy.yaml")
+	writeInTest(t, onlyCopy, fmt.Sprintf(spec, "../ds/copy.yaml", "../ds/copy.yaml", "../ds/copy.yaml"))
+
+	files, err := MaybeResourcesfromPaths([]string{filepath.Join(dir, "tracking")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localByFile, problems := ResolveDataStructureRefs(files, ReadDataStructureFile)
+
+	want := DataStructureRefProblems{
+		{File: both, Path: "/data/eventSpecifications/2/event/source", Message: "copy.yaml is iglu:com.acme/click/jsonschema/1-0-0, the same as ../ds/click.yaml"},
+	}
+	if !reflect.DeepEqual(problems, want) {
+		t.Errorf("unexpected problems\nwant: %v\ngot:  %v", want, problems)
+	}
+	if localByFile[both]["iglu:com.acme/click/jsonschema/1-0-0"].File != filepath.Join(dir, "ds", "click.yaml") {
+		t.Errorf("expected the first file to stay the local data structure, got %v", localByFile[both])
+	}
+	if localByFile[onlyCopy]["iglu:com.acme/click/jsonschema/1-0-0"].File != filepath.Join(dir, "ds", "copy.yaml") {
+		t.Errorf("expected another file to keep its own reference, got %v", localByFile[onlyCopy])
 	}
 }
 
@@ -360,7 +422,7 @@ func Test_ResolveDataStructureRefs_LeavesOtherShapesAlone(t *testing.T) {
 		"/t/no-type.yaml":        {"data": map[string]any{"entities": map[string]any{"tracked": []any{map[string]any{"source": ref()}}}}},
 	}
 
-	problems := ResolveDataStructureRefs(files, func(file string) (*model.DataStructure, error) {
+	_, problems := ResolveDataStructureRefs(files, func(file string) (*model.DataStructure, error) {
 		t.Errorf("did not expect %s to be read", file)
 		return nil, os.ErrNotExist
 	})

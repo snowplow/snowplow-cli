@@ -58,7 +58,7 @@ func ValidateDataProductsWithClient(ctx context.Context, client *console.ApiClie
 		logger.Debug("validation", "msg", "concurrency set to < 1, increased to 1")
 	}
 
-	files, err := ReadResourcesResolvingDataStructureRefs(ctx, searchPaths, basePath, ghOut)
+	files, localByFile, err := ReadResourcesResolvingDataStructureRefs(ctx, searchPaths, basePath, ghOut)
 	if err != nil {
 		return err
 	}
@@ -76,13 +76,13 @@ func ValidateDataProductsWithClient(ctx context.Context, client *console.ApiClie
 		}
 		versionMismatches = nil
 
-		files, err = ReadResourcesResolvingDataStructureRefs(ctx, searchPaths, basePath, ghOut)
+		files, localByFile, err = ReadResourcesResolvingDataStructureRefs(ctx, searchPaths, basePath, ghOut)
 		if err != nil {
 			return err
 		}
 	}
 
-	return Validate(ctx, client, files, searchPaths, basePath, ghOut, full, changes.IdToFileName, versionMismatches, concurrentReq)
+	return Validate(ctx, client, files, localByFile, searchPaths, basePath, ghOut, full, changes.IdToFileName, versionMismatches, concurrentReq)
 }
 
 func ValidateDataProductsAgainstBaseFromCmd(ctx context.Context, cmd *cobra.Command, paths []string, basePath string) error {
@@ -96,7 +96,7 @@ func ValidateDataProductsAgainstBaseFromCmd(ctx context.Context, cmd *cobra.Comm
 func ValidateDataProductsAgainstBase(ctx context.Context, paths []string, basePath string, ghOut bool, baseRef string, fix bool) error {
 	logger := logging.LoggerFromContext(ctx)
 
-	files, err := ReadResourcesResolvingDataStructureRefs(ctx, paths, basePath, ghOut)
+	files, _, err := ReadResourcesResolvingDataStructureRefs(ctx, paths, basePath, ghOut)
 	if err != nil {
 		return err
 	}
@@ -126,7 +126,7 @@ func ValidateDataProductsAgainstBase(ctx context.Context, paths []string, basePa
 		}
 		versionMismatches = nil
 
-		files, err = ReadResourcesResolvingDataStructureRefs(ctx, paths, basePath, ghOut)
+		files, _, err = ReadResourcesResolvingDataStructureRefs(ctx, paths, basePath, ghOut)
 		if err != nil {
 			return err
 		}

@@ -13,16 +13,23 @@ package validation
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/snowplow/snowplow-cli/internal/console"
 	"github.com/snowplow/snowplow-cli/internal/logging"
+	"github.com/snowplow/snowplow-cli/internal/model"
+	"github.com/snowplow/snowplow-cli/internal/release"
+	"github.com/snowplow/snowplow-cli/internal/util"
 	"gopkg.in/yaml.v3"
 )
 
@@ -360,5 +367,247 @@ func TestValidateDataProductsAgainstBase_ReportsRefProblems(t *testing.T) {
 	wantAnnotation := "::error file=tracking/checkout.yaml::/data/eventSpecifications/0/entities/tracked/0/source%0Adata structure file ../data-structures/cart.yaml not found\n"
 	if annotations != wantAnnotation {
 		t.Errorf("Expected annotation\nwant: %s\ngot: %s", wantAnnotation, annotations)
+	}
+}
+
+const unpublishedRefsDataProduct = `apiVersion: v1
+resourceType: data-product
+resourceName: dbc68917-3bcb-4640-a165-483de5fc033c
+data:
+  name: checkout
+  sourceApplications: []
+  eventSpecifications:
+    - resourceName: b57f712e-ee43-4e10-8b36-48a0f6f2e628
+      name: Checkout Started
+      event:
+        source:
+          $ref: ../data-structures/checkout.yaml
+        schema: {type: object, additionalProperties: false, properties: {step: {enum: [start]}}}
+      entities:
+        tracked:
+          - source:
+              $ref: ../data-structures/cart.yaml
+            schema: {type: object, additionalProperties: false, properties: {size: {type: integer}}}
+          - source: iglu:com.example/user/jsonschema/1-0-0
+            schema: {type: object, additionalProperties: false, properties: {id: {type: string}}}
+        enriched: []
+`
+
+const unpublishedRefSourceApp = `apiVersion: v1
+resourceType: source-application
+resourceName: 791a4198-e1ca-4fcf-9c1f-bc882830a34f
+data:
+  name: web
+  appIds: [web]
+  entities:
+    tracked:
+      - source: %s
+    enriched: []
+`
+
+type compatRecordingTransport struct {
+	MockDataProductRemoteTransport
+
+	compatBodies []string
+}
+
+func (m *compatRecordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.Contains(req.URL.Path, "/event-specs/v1/compatibility") {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		m.compatBodies = append(m.compatBodies, string(body))
+	}
+	return m.MockDataProductRemoteTransport.RoundTrip(req)
+}
+
+func TestValidateDataProductsWithClient_ChecksRulesAgainstUnpublishedLocalDataStructures(t *testing.T) {
+	root := t.TempDir()
+	tracking, dpFile := writeRefProject(t, root, "1-0-1")
+	writeRefFile(t, dpFile, unpublishedRefsDataProduct)
+	var logOutput bytes.Buffer
+	ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.NewTextHandler(&logOutput, nil)))
+	transport := &compatRecordingTransport{}
+	transport.dataProducts = `{"data": [], "includes": {"eventSpecs": []}}`
+
+	err := ValidateDataProductsWithClient(ctx, createMockDataProductClient(transport), []string{tracking}, tracking, false, false, 1, false)
+	if err != nil {
+		t.Fatalf("Expected rules on unpublished local data structures to validate, got: %v\n%s", err, logOutput.String())
+	}
+
+	if len(transport.compatBodies) != 1 {
+		t.Fatalf("Expected one compatibility request, got %v", transport.compatBodies)
+	}
+	var sent struct {
+		Spec struct {
+			Event struct {
+				Source string `json:"source"`
+			} `json:"event"`
+		} `json:"spec"`
+		SourceSchemas []struct {
+			Schema string `json:"$schema"`
+			Self   struct {
+				Vendor  string `json:"vendor"`
+				Name    string `json:"name"`
+				Format  string `json:"format"`
+				Version string `json:"version"`
+			} `json:"self"`
+			Type string `json:"type"`
+		} `json:"sourceSchemas"`
+	}
+	if err := json.Unmarshal([]byte(transport.compatBodies[0]), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Spec.Event.Source != "iglu:com.example/checkout/jsonschema/1-0-1" {
+		t.Errorf("Expected the event source from the local file, got %s", sent.Spec.Event.Source)
+	}
+	var names []string
+	for _, schema := range sent.SourceSchemas {
+		if schema.Schema == "" || schema.Self.Vendor != "com.example" || schema.Self.Format != "jsonschema" || schema.Type != "object" {
+			t.Errorf("Expected the whole data of the local file, got %+v", schema)
+		}
+		names = append(names, schema.Self.Name+"/"+schema.Self.Version)
+	}
+	if strings.Join(names, " ") != "checkout/1-0-1 cart/1-0-0" {
+		t.Errorf("Expected only the schemas of the referenced files, event first, got %v", names)
+	}
+}
+
+func TestValidateDataProductsWithClient_SourceAppEntityFromUnpublishedLocalDataStructure(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		log    string
+	}{
+		{"ref to a local file", "{$ref: ../data-structures/cart.yaml}", ""},
+		{"iglu uri Console does not know, next to a tracking plan that references its file", "iglu:com.example/cart/jsonschema/1-0-0", `path=/data/entities/tracked/0/source errors="could not find deployment of iglu:com.example/cart/jsonschema/1-0-0\n"`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			tracking, dpFile := writeRefProject(t, root, "1-0-0")
+			writeRefFile(t, dpFile, fmt.Sprintf(refDataProduct, 0))
+			writeRefFile(t, filepath.Join(tracking, "web.yaml"), fmt.Sprintf(unpublishedRefSourceApp, c.source))
+			var logOutput bytes.Buffer
+			ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.NewTextHandler(&logOutput, nil)))
+			mockClient := createMockDataProductClient(&MockDataProductSuccessTransport{})
+
+			err := ValidateDataProductsWithClient(ctx, mockClient, []string{tracking}, tracking, false, false, 1, false)
+
+			if c.log == "" {
+				if err != nil {
+					t.Fatalf("Expected a source app entity from a local file to validate, got: %v\n%s", err, logOutput.String())
+				}
+				return
+			}
+			if err == nil || err.Error() != "validation failed 1 errors" || !strings.Contains(logOutput.String(), c.log) {
+				t.Fatalf("Expected %s, got: %v\n%s", c.log, err, logOutput.String())
+			}
+		})
+	}
+}
+
+func TestSyncWorkflow_StoppedByUnpublishedLocalDataStructureBeforeWriting(t *testing.T) {
+	root := t.TempDir()
+	tracking, dpFile := writeRefProject(t, root, "1-0-0")
+	writeRefFile(t, dpFile, fmt.Sprintf(refDataProduct, 0))
+	writeRefFile(t, filepath.Join(tracking, "web.yaml"), fmt.Sprintf(unpublishedRefSourceApp, "{$ref: ../data-structures/cart.yaml}"))
+	var logOutput bytes.Buffer
+	ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.NewTextHandler(&logOutput, nil)))
+	transport := &MockDataProductRecordingTransport{}
+	transport.dataProducts = `{"data": [], "includes": {"eventSpecs": []}}`
+	mockClient := createMockDataProductClient(transport)
+
+	files, localByFile, err := ReadResourcesResolvingDataStructureRefs(ctx, []string{tracking}, tracking, false)
+	if err != nil || len(localByFile) != 2 {
+		t.Fatalf("expected both files to reference local data structures, got %v %v", localByFile, err)
+	}
+	changes, err := release.FindChanges(ctx, mockClient, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = Validate(ctx, mockClient, files, nil, []string{tracking}, tracking, false, false, changes.IdToFileName, changes.VersionMismatches, 1)
+
+	want := `path=/data/entities/tracked/0/source errors="could not find deployment of iglu:com.example/cart/jsonschema/1-0-0\n"`
+	if err == nil || err.Error() != "validation failed 1 errors" || !strings.Contains(logOutput.String(), want) {
+		t.Fatalf("Expected the validation step of sync to ask Console about a referenced data structure, got: %v\n%s", err, logOutput.String())
+	}
+	if len(transport.writes) != 0 {
+		t.Errorf("Expected nothing written before the validation step fails, got: %v", transport.writes)
+	}
+}
+
+func Test_localSourceSchemas(t *testing.T) {
+	click := map[string]any{"self": "click"}
+	cart := map[string]any{"self": "cart"}
+	local := util.LocalDataStructures{
+		"iglu:com.acme/click/jsonschema/1-0-0": {DataStructure: model.DataStructure{Data: click}},
+		"iglu:com.acme/cart/jsonschema/1-0-0":  {DataStructure: model.DataStructure{Data: cart}},
+	}
+	checkable := func(source string) console.CompatCheckable { return console.CompatCheckable{Source: source} }
+
+	got := localSourceSchemas(local, checkable("iglu:com.acme/click/jsonschema/1-0-0"), []console.CompatCheckable{
+		checkable("iglu:com.acme/user/jsonschema/1-0-0"),
+		checkable("iglu:com.acme/cart/jsonschema/1-0-0"),
+		checkable("iglu:com.acme/cart/jsonschema/1-0-1"),
+	})
+	if !reflect.DeepEqual(got, []map[string]any{click, cart}) {
+		t.Errorf("expected the local schemas of the event and the entities, in that order, got %v", got)
+	}
+
+	none := localSourceSchemas(local, checkable("iglu:com.acme/view/jsonschema/1-0-0"), nil)
+	if len(none) != 0 {
+		t.Errorf("expected no schemas for sources that are not local, got %v", none)
+	}
+}
+
+type deployCheckerInTest struct {
+	asked []string
+}
+
+func (d *deployCheckerInTest) IsDSDeployed(uri string) (bool, []string, error) {
+	d.asked = append(d.asked, uri)
+	return false, []string{"1-0-0"}, errors.New("from console")
+}
+
+func Test_localFirstDeployChecker(t *testing.T) {
+	remote := &deployCheckerInTest{}
+	checker := localFirstDeployChecker{
+		local:   util.LocalDataStructures{"iglu:com.acme/click/jsonschema/1-0-1": {}},
+		console: remote,
+	}
+
+	found, alternatives, err := checker.IsDSDeployed("iglu:com.acme/click/jsonschema/1-0-1")
+	if !found || alternatives != nil || err != nil || len(remote.asked) != 0 {
+		t.Errorf("expected a local data structure to be found without asking Console, got %v %v %v, asked %v", found, alternatives, err, remote.asked)
+	}
+
+	found, alternatives, err = checker.IsDSDeployed("iglu:com.acme/click/jsonschema/1-0-2")
+	if found || len(alternatives) != 1 || err == nil || len(remote.asked) != 1 {
+		t.Errorf("expected Console's answer for other sources, got %v %v %v, asked %v", found, alternatives, err, remote.asked)
+	}
+}
+
+func TestValidateDataProductsWithClient_FixStillReportsWhatItCannotFix(t *testing.T) {
+	root := t.TempDir()
+	tracking, dpFile := writeRefProject(t, root, "1-0-1")
+	writeRefFile(t, filepath.Join(tracking, "web.yaml"), fmt.Sprintf(unpublishedRefSourceApp, "iglu:com.example/user/jsonschema/1-0-0"))
+	var logOutput bytes.Buffer
+	ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.NewTextHandler(&logOutput, nil)))
+	mockClient := createMockDataProductClient(&MockDataProductRemoteTransport{dataProducts: refRemoteDataProducts})
+
+	err := ValidateDataProductsWithClient(ctx, mockClient, []string{tracking}, tracking, false, false, 1, true)
+
+	if err == nil || err.Error() != "validation failed 1 errors" || !strings.Contains(logOutput.String(), "could not find deployment of iglu:com.example/user/jsonschema/1-0-0") {
+		t.Fatalf("Expected the source app error to remain after --fix, got: %v\n%s", err, logOutput.String())
+	}
+	fixed, err := os.ReadFile(dpFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(fixed) != fmt.Sprintf(refDataProduct, 4) {
+		t.Errorf("Expected the version to be fixed, got:\n%s", fixed)
 	}
 }
