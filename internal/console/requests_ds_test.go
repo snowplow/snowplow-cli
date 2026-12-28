@@ -1152,7 +1152,7 @@ func TestGetAllDataStructures_LogsLegacyCounts(t *testing.T) {
 			name:          "skipped",
 			includeLegacy: false,
 			wantResults:   0,
-			wantLog:       "level=INFO msg=\"skipped legacy data structures with empty schemaType\" count=2 note=\"use --include-legacy to include them\"\n",
+			wantLog:       "level=INFO msg=\"skipped legacy data structures with empty schemaType\" count=2 note=\"`ds download --include-legacy` includes them\"\n",
 		},
 		{
 			name:          "included",

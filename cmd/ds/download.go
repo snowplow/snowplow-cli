@@ -71,7 +71,7 @@ Use --include-legacy to include them (they will be set to 'entity' schemaType).`
 			snplog.LogFatalMsg("data structure fetch failed", err)
 		}
 
-		err = files.CreateDataStructures(allDss, plain)
+		_, err = files.CreateDataStructures(allDss, plain)
 		if err != nil {
 			snplog.LogFatal(err)
 		}

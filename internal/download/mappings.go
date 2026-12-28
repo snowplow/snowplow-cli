@@ -11,21 +11,114 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package download
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/snowplow/snowplow-cli/internal/console"
 	"github.com/snowplow/snowplow-cli/internal/model"
 	"github.com/snowplow/snowplow-cli/internal/util"
 )
 
-func remoteSaToLocal(remoteSa console.RemoteSourceApplication) model.SourceAppData {
+type localRef struct {
+	ref        string
+	schemaType string
+}
+
+type localRefs map[string]localRef
+
+func (refs localRefs) sourceFile(uri string, schemaType string) string {
+	local, isLocal := refs[uri]
+	if !isLocal || local.schemaType != schemaType {
+		return ""
+	}
+	return local.ref
+}
+
+func refsRelativeTo(dir string, written map[string]model.DataStructure) (localRefs, error) {
+	refs := localRefs{}
+	from, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range slices.Sorted(maps.Keys(written)) {
+		ds := written[file]
+		data, err := ds.ParseData()
+		if err != nil {
+			return nil, err
+		}
+		uri := fmt.Sprintf("iglu:%s/%s/%s/%s", data.Self.Vendor, data.Self.Name, data.Self.Format, data.Self.Version)
+		if _, seen := refs[uri]; seen {
+			continue
+		}
+		to, err := filepath.Abs(file)
+		if err != nil {
+			return nil, err
+		}
+		ref, err := filepath.Rel(from, to)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(ref, "..") {
+			ref = "./" + ref
+		}
+		refs[uri] = localRef{ref: filepath.ToSlash(ref), schemaType: ds.Meta.SchemaType}
+	}
+	return refs, nil
+}
+
+func isInside(path string, dir string) (bool, error) {
+	realPathOfPath, err := realPath(path)
+	if err != nil {
+		return false, err
+	}
+	realPathOfDir, err := realPath(dir)
+	if err != nil {
+		return false, err
+	}
+	rel, err := filepath.Rel(realPathOfDir, realPathOfPath)
+	if err != nil {
+		return false, err
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)), nil
+}
+
+func realPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return realPathOfWhatExists(abs)
+}
+
+func realPathOfWhatExists(abs string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(abs)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return resolved, err
+	}
+	parent := filepath.Dir(abs)
+	if parent == abs {
+		return abs, nil
+	}
+	resolvedParent, err := realPathOfWhatExists(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolvedParent, filepath.Base(abs)), nil
+}
+
+func remoteSaToLocal(remoteSa console.RemoteSourceApplication, refs localRefs) model.SourceAppData {
 	var trackedEntites []model.SchemaRef
 	for _, te := range remoteSa.Entities.Tracked {
 		trackedEntites = append(trackedEntites,
 			model.SchemaRef{
 				Source:         te.Source,
+				SourceFile:     refs.sourceFile(te.Source, "entity"),
 				MinCardinality: te.MinCardinality,
 				MaxCardinality: te.MaxCardinality,
 				Schema:         te.Schema,
@@ -38,6 +131,7 @@ func remoteSaToLocal(remoteSa console.RemoteSourceApplication) model.SourceAppDa
 		enrichedEntities = append(enrichedEntities,
 			model.SchemaRef{
 				Source:         ee.Source,
+				SourceFile:     refs.sourceFile(ee.Source, "entity"),
 				MinCardinality: ee.MinCardinality,
 				MaxCardinality: ee.MaxCardinality,
 				Schema:         ee.Schema,
@@ -57,21 +151,21 @@ func remoteSaToLocal(remoteSa console.RemoteSourceApplication) model.SourceAppDa
 	}
 }
 
-func remoteSasToLocalResources(remoteSas []console.RemoteSourceApplication) []model.CliResource[model.SourceAppData] {
+func remoteSasToLocalResources(remoteSas []console.RemoteSourceApplication, refs localRefs) []model.CliResource[model.SourceAppData] {
 	var res []model.CliResource[model.SourceAppData]
 	for _, sa := range remoteSas {
 		model := model.CliResource[model.SourceAppData]{
 			ResourceType: "source-application",
 			ApiVersion:   "v1",
 			ResourceName: sa.Id,
-			Data:         remoteSaToLocal(sa),
+			Data:         remoteSaToLocal(sa, refs),
 		}
 		res = append(res, model)
 	}
 	return res
 }
 
-func remoteEsToLocal(remoteEs console.RemoteEventSpec, saIdToRef map[string]model.Ref, dataProductSourceAppIds []string, triggerIdsToImagePath map[string]string) model.EventSpecCanonical {
+func remoteEsToLocal(remoteEs console.RemoteEventSpec, saIdToRef map[string]model.Ref, dataProductSourceAppIds []string, triggerIdsToImagePath map[string]string, refs localRefs) model.EventSpecCanonical {
 	var excludedSourceApps []model.Ref
 
 	excludedIds := util.SetMinus(dataProductSourceAppIds, remoteEs.SourceApplicationIds)
@@ -84,18 +178,18 @@ func remoteEsToLocal(remoteEs console.RemoteEventSpec, saIdToRef map[string]mode
 
 	var event model.SchemaRef
 	if remoteEs.Event != nil {
-		event = model.SchemaRef{Source: remoteEs.Event.Source, Schema: remoteEs.Event.Schema}
+		event = model.SchemaRef{Source: remoteEs.Event.Source, SourceFile: refs.sourceFile(remoteEs.Event.Source, "event"), Schema: remoteEs.Event.Schema}
 	} else {
 		event = model.SchemaRef{}
 	}
 
 	var trackedEntities []model.SchemaRef
 	for _, te := range remoteEs.Entities.Tracked {
-		trackedEntities = append(trackedEntities, model.SchemaRef{Source: te.Source, MinCardinality: te.MinCardinality, MaxCardinality: te.MaxCardinality, Schema: te.Schema})
+		trackedEntities = append(trackedEntities, model.SchemaRef{Source: te.Source, SourceFile: refs.sourceFile(te.Source, "entity"), MinCardinality: te.MinCardinality, MaxCardinality: te.MaxCardinality, Schema: te.Schema})
 	}
 	var enrichedEntities []model.SchemaRef
 	for _, ee := range remoteEs.Entities.Enriched {
-		enrichedEntities = append(enrichedEntities, model.SchemaRef{Source: ee.Source, MinCardinality: ee.MinCardinality, MaxCardinality: ee.MaxCardinality, Schema: ee.Schema})
+		enrichedEntities = append(enrichedEntities, model.SchemaRef{Source: ee.Source, SourceFile: refs.sourceFile(ee.Source, "entity"), MinCardinality: ee.MinCardinality, MaxCardinality: ee.MaxCardinality, Schema: ee.Schema})
 	}
 
 	var triggers []model.Trigger
@@ -128,7 +222,7 @@ func remoteEsToLocal(remoteEs console.RemoteEventSpec, saIdToRef map[string]mode
 	}
 }
 
-func remoteDpToLocal(remoteDp console.RemoteDataProduct, saIdToRef map[string]model.Ref, eventSpecIdToRes map[string]console.RemoteEventSpec, triggerIdsToImagePath map[string]string) model.DataProductCanonicalData {
+func remoteDpToLocal(remoteDp console.RemoteDataProduct, saIdToRef map[string]model.Ref, eventSpecIdToRes map[string]console.RemoteEventSpec, triggerIdsToImagePath map[string]string, refs localRefs) model.DataProductCanonicalData {
 	var sourceApps []model.Ref
 
 	sortedSaIds := make([]string, len(remoteDp.SourceApplicationIds))
@@ -143,7 +237,7 @@ func remoteDpToLocal(remoteDp console.RemoteDataProduct, saIdToRef map[string]mo
 	var eventSpecs []model.EventSpecCanonical
 	for _, esId := range remoteDp.EventSpecs {
 		es := eventSpecIdToRes[esId.Id]
-		eventSpecs = append(eventSpecs, remoteEsToLocal(es, saIdToRef, sortedSaIds, triggerIdsToImagePath))
+		eventSpecs = append(eventSpecs, remoteEsToLocal(es, saIdToRef, sortedSaIds, triggerIdsToImagePath, refs))
 	}
 	return model.DataProductCanonicalData{
 		ResourceName:        remoteDp.Id,
@@ -176,14 +270,14 @@ func groupRemoteEsById(remoteEss []console.RemoteEventSpec) map[string]console.R
 	return esIdToRes
 }
 
-func remoteDpsToLocalResources(remoteDps []console.RemoteDataProduct, saIdToRef map[string]model.Ref, esIdToRes map[string]console.RemoteEventSpec, triggerIdsToImagePath map[string]string, versionedDpIds map[string]bool) []model.CliResource[model.DataProductCanonicalData] {
+func remoteDpsToLocalResources(remoteDps []console.RemoteDataProduct, saIdToRef map[string]model.Ref, esIdToRes map[string]console.RemoteEventSpec, triggerIdsToImagePath map[string]string, versionedDpIds map[string]bool, refs localRefs) []model.CliResource[model.DataProductCanonicalData] {
 	var dps []model.CliResource[model.DataProductCanonicalData]
 	for _, dp := range remoteDps {
 		model := model.CliResource[model.DataProductCanonicalData]{
 			ResourceType: "data-product",
 			ApiVersion:   "v1",
 			ResourceName: dp.Id,
-			Data:         remoteDpToLocal(dp, saIdToRef, esIdToRes, triggerIdsToImagePath),
+			Data:         remoteDpToLocal(dp, saIdToRef, esIdToRes, triggerIdsToImagePath, refs),
 		}
 		if versionedDpIds[dp.Id] {
 			for i, es := range model.Data.EventSpecifications {

@@ -26,9 +26,12 @@ var downloadCommand = &cobra.Command{
 	Args:  cobra.MaximumNArgs(1),
 	Long: `Downloads the latest versions of all tracking plans, event specs and source apps from Snowplow Console.
 
-If no directory is provided then defaults to 'data-products' in the current directory. Source apps are stored in the nested 'source-apps' directory`,
+If no directory is provided then defaults to 'data-products' in the current directory. Source apps are stored in the nested 'source-apps' directory
+
+With --data-structures the data structures are downloaded too, as 'ds download' does it. An event or entity that uses the downloaded version of a data structure then refers to its file with $ref, and one that uses another version keeps its iglu uri.`,
 	Example: `  $ snowplow-cli dp download
-  $ snowplow-cli dp download ./my-data-products`,
+  $ snowplow-cli dp download ./my-data-products
+  $ snowplow-cli dp download --data-structures ./data-structures`,
 	Run: func(cmd *cobra.Command, args []string) {
 		apiKeyId, _ := cmd.Flags().GetString("api-key-id")
 		apiKeySecret, _ := cmd.Flags().GetString("api-key")
@@ -37,6 +40,7 @@ If no directory is provided then defaults to 'data-products' in the current dire
 		format, _ := cmd.Flags().GetString("output-format")
 		plain, _ := cmd.Flags().GetBool("plain")
 		versions, _ := cmd.Flags().GetBool("versions")
+		dataStructuresFolder, _ := cmd.Flags().GetString("data-structures")
 
 		dataProductsFolder := util.DataProductsFolder
 
@@ -44,7 +48,7 @@ If no directory is provided then defaults to 'data-products' in the current dire
 			dataProductsFolder = args[0]
 		}
 
-		files := util.Files{DataProductsLocation: dataProductsFolder, SourceAppsLocation: util.SourceAppsFolder, ExtentionPreference: format, ImagesLocation: util.ImagesFolder}
+		files := util.Files{DataProductsLocation: dataProductsFolder, SourceAppsLocation: util.SourceAppsFolder, ExtentionPreference: format, ImagesLocation: util.ImagesFolder, DataStructuresLocation: dataStructuresFolder}
 		cnx := context.Background()
 
 		c, err := console.NewApiClient(cnx, host, apiKeyId, apiKeySecret, org)
@@ -65,5 +69,6 @@ func init() {
 
 	downloadCommand.PersistentFlags().StringP("output-format", "f", "yaml", "Format of the files to read/write. json or yaml are supported")
 	downloadCommand.PersistentFlags().Bool("plain", false, "Don't include any comments in yaml files")
+	downloadCommand.PersistentFlags().String("data-structures", "", "Directory to also download data structures into, to refer to their files with $ref from the events and entities that use the downloaded version")
 	downloadCommand.PersistentFlags().Bool("versions", false, "Write the current version of each event specification. Tracking plans whose local file already declares versions keep them without this flag")
 }
