@@ -11,6 +11,7 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package events
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -38,9 +39,15 @@ Requires Docker. Stop with Ctrl+C.`,
 	Example: `  $ snowplow-cli events sandbox start
   $ snowplow-cli events sandbox start --port 9191
   $ snowplow-cli events sandbox start --data-structures ./schemas --data-products ./tracking-plans
-  $ snowplow-cli events sandbox start --dump events.jsonl
+  $ snowplow-cli events sandbox start --dump
+  $ snowplow-cli events sandbox start --dump=my-run.jsonl
   $ snowplow-cli events send --collector localhost:9090 --protocol http --schema iglu:com.example/click/jsonschema/1-0-0 --json '{"label":"buy"}'`,
-	Args:         cobra.NoArgs,
+	Args: func(cmd *cobra.Command, args []string) error {
+		if len(args) > 0 && cmd.Flags().Changed("dump") {
+			return fmt.Errorf("unexpected argument %q, to choose the dump file use --dump=%s", args[0], args[0])
+		}
+		return cobra.NoArgs(cmd, args)
+	},
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		port, err := cmd.Flags().GetInt("port")
@@ -83,5 +90,6 @@ func init() {
 	f.String("image", micro.DefaultImage, "Snowplow Micro Docker image")
 	f.StringArray("data-structures", []string{util.DataStructuresFolder}, "Directory with data structures, can be repeated")
 	f.StringArray("data-products", []string{util.DataProductsFolder}, "Directory with tracking plans, can be repeated")
-	f.String("dump", "", "File to write the received events to on exit, in the format of 'events sandbox dump', an existing file is replaced")
+	f.String("dump", "", "Write the received events to a file on exit, in the format of 'events sandbox dump'. Use --dump=FILE to choose the file, an existing one is replaced")
+	f.Lookup("dump").NoOptDefVal = "sandbox-events.jsonl"
 }

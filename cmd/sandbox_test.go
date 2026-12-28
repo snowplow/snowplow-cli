@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +64,36 @@ func Test_EventsSandboxDump_PrintsOnlyEventsAndResetsOnlyWhenAsked(t *testing.T)
 	}
 	if reset {
 		t.Fatal("Micro was reset without --reset")
+	}
+}
+
+func Test_EventsSandboxStart_ChoosesTheDumpFile(t *testing.T) {
+	cases := map[string]struct {
+		flags []string
+		want  string
+	}{
+		"default file":       {[]string{"--dump"}, "open sandbox-events.jsonl"},
+		"chosen file":        {[]string{"--dump=my-run.jsonl"}, "open my-run.jsonl"},
+		"file after a space": {[]string{"--dump", "my-run.jsonl"}, "use --dump=my-run.jsonl"},
+		"other argument":     {[]string{"now"}, `unknown command "now"`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			isolateCommandInTest(t, "events", "sandbox", "start")
+			dir := t.TempDir()
+			t.Chdir(dir)
+			for _, file := range []string{"sandbox-events.jsonl", "my-run.jsonl"} {
+				err := os.Mkdir(file, 0755)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			RootCmd.SetArgs(append([]string{"events", "sandbox", "start"}, c.flags...))
+			err := RootCmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+		})
 	}
 }
