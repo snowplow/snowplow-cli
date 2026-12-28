@@ -88,12 +88,19 @@ func downloadDataStructures(cnx context.Context, client *console.ApiClient, file
 	if files.DataStructuresLocation == "" {
 		return nil, nil
 	}
-	inside, err := isInside(files.DataProductsLocation, files.DataStructuresLocation)
-	if err != nil {
-		return nil, err
+	outputs := []string{
+		files.DataProductsLocation,
+		filepath.Join(files.DataProductsLocation, files.SourceAppsLocation),
+		filepath.Join(files.DataProductsLocation, files.ImagesLocation),
 	}
-	if inside {
-		return nil, fmt.Errorf("the tracking plans folder %s cannot be inside the data structures folder %s", files.DataProductsLocation, files.DataStructuresLocation)
+	for _, output := range outputs {
+		inside, err := isInside(output, files.DataStructuresLocation)
+		if err != nil {
+			return nil, err
+		}
+		if inside {
+			return nil, fmt.Errorf("the folder %s cannot be inside the data structures folder %s", output, files.DataStructuresLocation)
+		}
 	}
 	dss, err := GetDataStructuresWithOptions(cnx, client, false, nil, false)
 	if err != nil {

@@ -94,6 +94,14 @@ func Test_downloadDataStructures_RefusesTrackingPlansInsideTheDataStructuresFold
 	if err := os.Symlink(filepath.Join(root, "linked-schemas"), filepath.Join(root, "schemas-link")); err != nil {
 		t.Fatal(err)
 	}
+	for _, linked := range []string{filepath.Join("apps-plans", "source-apps"), filepath.Join("images-plans", "images")} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(linked)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "linked-schemas", "com.acme"), filepath.Join(root, linked)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cases := map[string]struct {
 		dataProducts   string
 		dataStructures string
@@ -104,6 +112,8 @@ func Test_downloadDataStructures_RefusesTrackingPlansInsideTheDataStructuresFold
 		"inside through a link to the plans":   {filepath.Join(root, "plans-link"), filepath.Join(root, "linked-schemas"), true},
 		"inside through a link to the schemas": {filepath.Join(root, "linked-schemas", "com.acme", "plans"), filepath.Join(root, "schemas-link"), true},
 		"next to a link":                       {filepath.Join(root, "plans"), filepath.Join(root, "schemas-link"), false},
+		"source apps linked into the schemas":  {filepath.Join(root, "apps-plans"), filepath.Join(root, "linked-schemas"), true},
+		"images linked into the schemas":       {filepath.Join(root, "images-plans"), filepath.Join(root, "linked-schemas"), true},
 		"the same folder":                      {filepath.Join(root, "schemas"), filepath.Join(root, "schemas"), true},
 		"next to it":                           {filepath.Join(root, "data-products"), filepath.Join(root, "data-structures"), false},
 		"with a longer name":                   {filepath.Join(root, "schemas-tracking"), filepath.Join(root, "schemas"), false},
@@ -112,7 +122,7 @@ func Test_downloadDataStructures_RefusesTrackingPlansInsideTheDataStructuresFold
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			transport := &dataStructuresTransport{}
-			files := util.Files{DataProductsLocation: c.dataProducts, DataStructuresLocation: c.dataStructures, ExtentionPreference: "yaml"}
+			files := util.Files{DataProductsLocation: c.dataProducts, SourceAppsLocation: "source-apps", ImagesLocation: "images", DataStructuresLocation: c.dataStructures, ExtentionPreference: "yaml"}
 
 			written, err := downloadDataStructures(context.Background(), clientInTest(transport), files, true)
 
