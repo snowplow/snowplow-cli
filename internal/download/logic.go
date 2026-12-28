@@ -12,6 +12,7 @@ package download
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -37,7 +38,24 @@ func DownloadDataProductsAndRelatedResources(files util.Files, cnx context.Conte
 		versionedDpIds = dataProductsDeclaringVersions(readExistingResourcesLoggingUnreadable(root))
 	}
 
-	sas := remoteSasToLocalResources(res.SourceApplication)
+	dataProductsDir, err := realPath(files.DataProductsLocation)
+	if err != nil {
+		return err
+	}
+	written, err := downloadDataStructures(cnx, client, files, dataProductsDir, isPlain)
+	if err != nil {
+		return err
+	}
+	saRefs, err := refsRelativeTo(filepath.Join(dataProductsDir, files.SourceAppsLocation), written)
+	if err != nil {
+		return err
+	}
+	dpRefs, err := refsRelativeTo(dataProductsDir, written)
+	if err != nil {
+		return err
+	}
+
+	sas := remoteSasToLocalResources(res.SourceApplication, saRefs)
 
 	fileNameToSa, err := files.CreateSourceApps(sas, isPlain)
 	if err != nil {
@@ -55,7 +73,7 @@ func DownloadDataProductsAndRelatedResources(files util.Files, cnx context.Conte
 
 	triggerIdToFilePath, err := downloadTriggerImages(res.EventSpecs, cnx, client, files)
 
-	dps := remoteDpsToLocalResources(res.DataProducts, saIdToRef, esIdToRes, triggerIdToFilePath, versionedDpIds)
+	dps := remoteDpsToLocalResources(res.DataProducts, saIdToRef, esIdToRes, triggerIdToFilePath, versionedDpIds, dpRefs)
 
 	if err != nil {
 		return err
@@ -68,6 +86,29 @@ func DownloadDataProductsAndRelatedResources(files util.Files, cnx context.Conte
 
 	slog.Info("download", "msg", "wrote data products", "count", len(dps))
 	return nil
+}
+
+func downloadDataStructures(cnx context.Context, client *console.ApiClient, files util.Files, dataProductsDir string, isPlain bool) (map[string]model.DataStructure, error) {
+	if files.DataStructuresLocation == "" {
+		return nil, nil
+	}
+	dataStructuresDir, err := realPath(files.DataStructuresLocation)
+	if err != nil {
+		return nil, err
+	}
+	if isInside(dataProductsDir, dataStructuresDir) {
+		return nil, fmt.Errorf("the tracking plans folder %s cannot be inside the data structures folder %s", files.DataProductsLocation, files.DataStructuresLocation)
+	}
+	dss, err := GetDataStructuresWithOptions(cnx, client, false, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	written, err := files.CreateDataStructures(dss, isPlain)
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("download", "msg", "wrote data structures", "count", len(written))
+	return written, nil
 }
 
 func readExistingResourcesLoggingUnreadable(root string) map[string]map[string]any {

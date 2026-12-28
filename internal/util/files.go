@@ -32,14 +32,15 @@ type Files struct {
 	ExtentionPreference    string
 }
 
-func (f Files) CreateDataStructures(dss []model.DataStructure, isPlain bool) error {
+func (f Files) CreateDataStructures(dss []model.DataStructure, isPlain bool) (map[string]model.DataStructure, error) {
+	written := map[string]model.DataStructure{}
 	vendorToSchemas := make(map[string][]model.DataStructure)
 	var vendorIds []idFileName
 
 	for _, ds := range dss {
 		data, err := ds.ParseData()
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		vendor := data.Self.Vendor
@@ -62,7 +63,7 @@ func (f Files) CreateDataStructures(dss []model.DataStructure, isPlain bool) err
 	for originalVendor, schemas := range vendorToSchemas {
 		vendorPath, err := mkdirInside(f.DataStructuresLocation, vendorMapping[originalVendor])
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		var schemaIds []idFileName
@@ -80,14 +81,15 @@ func (f Files) CreateDataStructures(dss []model.DataStructure, isPlain bool) err
 		uniqueSchemas := createUniqueNames(schemaIds)
 
 		for _, schemaFile := range uniqueSchemas {
-			_, err = WriteResourceToFile(idToDs[schemaFile.Id], vendorPath, schemaFile.FileName, f.ExtentionPreference, isPlain, DataStructureResourceType)
+			file, err := WriteResourceToFile(idToDs[schemaFile.Id], vendorPath, schemaFile.FileName, f.ExtentionPreference, isPlain, DataStructureResourceType)
 			if err != nil {
-				return err
+				return nil, err
 			}
+			written[file] = idToDs[schemaFile.Id]
 		}
 	}
 
-	return nil
+	return written, nil
 }
 
 type idFileName struct {

@@ -341,7 +341,7 @@ func GetAllDataStructures(cnx context.Context, client *ApiClient, match []string
 	}
 
 	if skippedCount > 0 {
-		slog.Info("skipped legacy data structures with empty schemaType", "count", skippedCount, "note", "use --include-legacy to include them")
+		slog.Info("skipped legacy data structures with empty schemaType", "count", skippedCount, "note", "`ds download --include-legacy` includes them")
 	}
 	if includedLegacyCount > 0 {
 		slog.Warn("included legacy data structures with empty schemaType, converted to 'entity'", "count", includedLegacyCount)

@@ -86,9 +86,35 @@ func (e EntitiesDef) MarshalJSON() ([]byte, error) {
 
 type SchemaRef struct {
 	Source         string         `json:"source,omitempty"         yaml:"source,omitempty"`
+	SourceFile     string         `json:"-"                        yaml:"-"`
 	MinCardinality *int           `json:"minCardinality,omitempty" yaml:"minCardinality,omitempty"`
 	MaxCardinality *int           `json:"maxCardinality,omitempty" yaml:"maxCardinality,omitempty"`
 	Schema         map[string]any `json:"schema,omitempty"         yaml:"schema,omitempty"`
+}
+
+type schemaRefInFile struct {
+	Source         any            `json:"source,omitempty"         yaml:"source,omitempty"`
+	MinCardinality *int           `json:"minCardinality,omitempty" yaml:"minCardinality,omitempty"`
+	MaxCardinality *int           `json:"maxCardinality,omitempty" yaml:"maxCardinality,omitempty"`
+	Schema         map[string]any `json:"schema,omitempty"         yaml:"schema,omitempty"`
+}
+
+func (s SchemaRef) MarshalJSON() ([]byte, error) {
+	return json.Marshal(s.inFile())
+}
+
+func (s SchemaRef) MarshalYAML() (any, error) {
+	return s.inFile(), nil
+}
+
+func (s SchemaRef) inFile() schemaRefInFile {
+	inFile := schemaRefInFile{MinCardinality: s.MinCardinality, MaxCardinality: s.MaxCardinality, Schema: s.Schema}
+	if s.SourceFile != "" {
+		inFile.Source = Ref{Ref: s.SourceFile}
+	} else if s.Source != "" {
+		inFile.Source = s.Source
+	}
+	return inFile
 }
 
 type DataProductCanonicalData struct {
@@ -134,10 +160,7 @@ func (e EventSpecCanonical) MarshalYAML() (any, error) {
 	return temp, nil
 }
 
-func (s *SchemaRef) isEmpty() bool {
-	if s == nil {
-		return true
-	}
+func (s SchemaRef) isEmpty() bool {
 	return s.Source == "" &&
 		s.MinCardinality == nil &&
 		s.MaxCardinality == nil &&

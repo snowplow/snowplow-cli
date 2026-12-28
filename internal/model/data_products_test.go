@@ -76,3 +76,42 @@ func TestEventSpecCanonicalMarshalEvent(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaRefMarshalsAFileAsRef(t *testing.T) {
+	one := 1
+	cases := []struct {
+		name     string
+		ref      SchemaRef
+		wantJson string
+		wantYaml string
+	}{
+		{
+			name:     "iglu uri",
+			ref:      SchemaRef{Source: "iglu:com.acme/a/jsonschema/1-0-0", MinCardinality: &one},
+			wantJson: `{"source":"iglu:com.acme/a/jsonschema/1-0-0","minCardinality":1}`,
+			wantYaml: "source: iglu:com.acme/a/jsonschema/1-0-0\nminCardinality: 1\n",
+		},
+		{
+			name:     "file",
+			ref:      SchemaRef{Source: "iglu:com.acme/a/jsonschema/1-0-0", SourceFile: "../data-structures/com.acme/a.yaml", MaxCardinality: &one, Schema: map[string]any{"type": "object"}},
+			wantJson: `{"source":{"$ref":"../data-structures/com.acme/a.yaml"},"maxCardinality":1,"schema":{"type":"object"}}`,
+			wantYaml: "source:\n    $ref: ../data-structures/com.acme/a.yaml\nmaxCardinality: 1\nschema:\n    type: object\n",
+		},
+		{
+			name:     "no source",
+			ref:      SchemaRef{MinCardinality: &one},
+			wantJson: `{"minCardinality":1}`,
+			wantYaml: "minCardinality: 1\n",
+		},
+	}
+	for _, c := range cases {
+		gotJson, err := json.Marshal(c.ref)
+		if err != nil || string(gotJson) != c.wantJson {
+			t.Errorf("%s: unexpected json\nwant: %s\ngot:  %s (%v)", c.name, c.wantJson, gotJson, err)
+		}
+		gotYaml, err := yaml.Marshal(c.ref)
+		if err != nil || string(gotYaml) != c.wantYaml {
+			t.Errorf("%s: unexpected yaml\nwant: %q\ngot:  %q (%v)", c.name, c.wantYaml, gotYaml, err)
+		}
+	}
+}

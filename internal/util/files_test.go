@@ -63,10 +63,26 @@ func TestCreatesDataStructuresFolderWithFiles(t *testing.T) {
 
 	dir := t.TempDir()
 	files := Files{DataStructuresLocation: dir, ExtentionPreference: extension}
-	err := files.CreateDataStructures([]DataStructure{ds1, ds2}, false)
+	written, err := files.CreateDataStructures([]DataStructure{ds1, ds2}, false)
 
 	if err != nil {
 		t.Fatalf("CreateDataStructures failed: %s", err)
+	}
+
+	writtenNames := map[string]any{}
+	for file, ds := range written {
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("expected the returned file %s to be written: %s", file, err)
+		}
+		data, err := ds.ParseData()
+		if err != nil {
+			t.Fatal(err)
+		}
+		writtenNames[filepath.Base(file)] = data.Self.Name
+	}
+	wantNames := map[string]any{name1 + "." + extension: name1, name2 + "." + extension: name2}
+	if !reflect.DeepEqual(writtenNames, wantNames) {
+		t.Errorf("unexpected written files\nwant: %v\ngot:  %v", wantNames, writtenNames)
 	}
 
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
@@ -124,7 +140,7 @@ func TestCreatesDataStructuresFolderWithFilesJson(t *testing.T) {
 
 	dir := t.TempDir()
 	files := Files{DataStructuresLocation: dir, ExtentionPreference: extension}
-	err := files.CreateDataStructures([]DataStructure{ds1, ds2}, false)
+	_, err := files.CreateDataStructures([]DataStructure{ds1, ds2}, false)
 
 	if err != nil {
 		t.Fatalf("CreateDataStructures failed: %s", err)
@@ -216,7 +232,7 @@ func TestCreateDataStructures_CaseInsensitiveConflicts(t *testing.T) {
 
 	dir := t.TempDir()
 	files := Files{DataStructuresLocation: dir, ExtentionPreference: extension}
-	err := files.CreateDataStructures([]DataStructure{ds1, ds2, ds3}, false)
+	_, err := files.CreateDataStructures([]DataStructure{ds1, ds2, ds3}, false)
 
 	if err != nil {
 		t.Fatalf("CreateDataStructures failed with case-insensitive vendor and schema name conflicts: %s", err)
@@ -283,7 +299,7 @@ func TestRespectsNoLsp(t *testing.T) {
 
 	dir := t.TempDir()
 	files := Files{DataStructuresLocation: dir, ExtentionPreference: extension}
-	err := files.CreateDataStructures([]DataStructure{ds1}, false)
+	_, err := files.CreateDataStructures([]DataStructure{ds1}, false)
 
 	if err != nil {
 		t.Fatalf("CreateDataStructures failed: %s", err)
@@ -309,7 +325,7 @@ func TestRespectsNoLsp(t *testing.T) {
 		t.Fatalf("Expected file to contain LSP schema URL with %s, but it didn't", RepoRawFileURL)
 	}
 
-	err = files.CreateDataStructures([]DataStructure{ds1}, true)
+	_, err = files.CreateDataStructures([]DataStructure{ds1}, true)
 
 	if err != nil {
 		t.Fatalf("CreateDataStructures failed: %s", err)
@@ -478,7 +494,7 @@ func TestCreateDataStructures_DotsOnlyVendorStaysInside(t *testing.T) {
 	dir := filepath.Join(parent, "data-structures")
 	files := Files{DataStructuresLocation: dir, ExtentionPreference: "yaml"}
 
-	err := files.CreateDataStructures([]DataStructure{ds}, true)
+	_, err := files.CreateDataStructures([]DataStructure{ds}, true)
 	if err != nil {
 		t.Fatalf("CreateDataStructures failed: %s", err)
 	}
@@ -571,7 +587,7 @@ func TestCreateDataStructures_RefusesVendorSymlinkLeavingDir(t *testing.T) {
 	}
 
 	files := Files{DataStructuresLocation: dir, ExtentionPreference: "yaml"}
-	err := files.CreateDataStructures([]DataStructure{ds}, true)
+	_, err := files.CreateDataStructures([]DataStructure{ds}, true)
 	if err == nil {
 		t.Fatal("expected an error for a vendor folder that leaves the output folder")
 	}

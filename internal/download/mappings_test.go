@@ -11,6 +11,8 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package download
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -140,7 +142,7 @@ var sampleRemoteDp = console.RemoteDataProduct{
 var sampleRemoteDps = []console.RemoteDataProduct{sampleRemoteDp}
 
 func Test_remoteSasToLocalResources_OK(t *testing.T) {
-	res := remoteSasToLocalResources([]console.RemoteSourceApplication{sampleSa1})
+	res := remoteSasToLocalResources([]console.RemoteSourceApplication{sampleSa1}, nil)
 	if !reflect.DeepEqual(SaResource, res) {
 		t.Errorf("Unexpected local source apps expected:%+v got:%+v", SaResource, res)
 	}
@@ -177,7 +179,7 @@ func Test_localSasToRefs_AbsolutePath(t *testing.T) {
 }
 
 func Test_remoteDpsToLocalResources_OK(t *testing.T) {
-	res := remoteDpsToLocalResources(sampleRemoteDps, sampleSaRefs2, sampleEsIdToEs, map[string]string{sampleRemoteTrigger.Id: "./images/test"}, map[string]bool{sampleRemoteDp.Id: true})
+	res := remoteDpsToLocalResources(sampleRemoteDps, sampleSaRefs2, sampleEsIdToEs, map[string]string{sampleRemoteTrigger.Id: "./images/test"}, map[string]bool{sampleRemoteDp.Id: true}, nil)
 	expected := []model.CliResource[model.DataProductCanonicalData]{{
 		ApiVersion:   "v1",
 		ResourceType: "data-product",
@@ -297,8 +299,8 @@ func Test_remoteDpToLocal_SourceAppOrderingConsistency(t *testing.T) {
 		EventSpecs:           []console.EventSpecReference{},
 	}
 
-	result1 := remoteDpToLocal(dp1, saRefs, map[string]console.RemoteEventSpec{}, map[string]string{})
-	result2 := remoteDpToLocal(dp2, saRefs, map[string]console.RemoteEventSpec{}, map[string]string{})
+	result1 := remoteDpToLocal(dp1, saRefs, map[string]console.RemoteEventSpec{}, map[string]string{}, nil)
+	result2 := remoteDpToLocal(dp2, saRefs, map[string]console.RemoteEventSpec{}, map[string]string{}, nil)
 
 	expectedRefs := []model.Ref{
 		{Ref: "./source-apps/first.yaml"},
@@ -340,8 +342,8 @@ func Test_remoteEsToLocal_ExclusionOrderingConsistency(t *testing.T) {
 	dpSourceApps1 := []string{"exclude-b", "exclude-a", "include-x"}
 	dpSourceApps2 := []string{"include-x", "exclude-a", "exclude-b"}
 
-	result1 := remoteEsToLocal(es, saRefs, dpSourceApps1, map[string]string{})
-	result2 := remoteEsToLocal(es, saRefs, dpSourceApps2, map[string]string{})
+	result1 := remoteEsToLocal(es, saRefs, dpSourceApps1, map[string]string{}, nil)
+	result2 := remoteEsToLocal(es, saRefs, dpSourceApps2, map[string]string{}, nil)
 
 	expectedExclusions := []model.Ref{
 		{Ref: "./source-apps/exclude-a.yaml"},
@@ -370,7 +372,7 @@ func Test_remoteDpToLocal_EmptySourceApps(t *testing.T) {
 		EventSpecs:           []console.EventSpecReference{},
 	}
 
-	result := remoteDpToLocal(dp, map[string]model.Ref{}, map[string]console.RemoteEventSpec{}, map[string]string{})
+	result := remoteDpToLocal(dp, map[string]model.Ref{}, map[string]console.RemoteEventSpec{}, map[string]string{}, nil)
 
 	if len(result.SourceApplications) != 0 {
 		t.Errorf("Expected empty SourceApplications, got %v", result.SourceApplications)
@@ -395,7 +397,7 @@ func Test_remoteEsToLocal_NoExclusions(t *testing.T) {
 
 	dpSourceApps := []string{"app2", "app1"}
 
-	result := remoteEsToLocal(es, saRefs, dpSourceApps, map[string]string{})
+	result := remoteEsToLocal(es, saRefs, dpSourceApps, map[string]string{}, nil)
 
 	if len(result.ExcludedSourceApplications) != 0 {
 		t.Errorf("Expected no exclusions when ES includes all DP source apps, got %v", result.ExcludedSourceApplications)
@@ -409,7 +411,7 @@ func Test_remoteDpsToLocalResources_NoVersionWithoutRemoteSpec(t *testing.T) {
 		EventSpecs: []console.EventSpecReference{{Id: sampleRemoteEs.Id}, {Id: "0e6e4e4c-c34a-483c-a5e7-f728d66a53b4"}},
 	}
 
-	res := remoteDpsToLocalResources([]console.RemoteDataProduct{dp}, sampleSaRefs, sampleEsIdToEs, map[string]string{}, map[string]bool{dp.Id: true})
+	res := remoteDpsToLocalResources([]console.RemoteDataProduct{dp}, sampleSaRefs, sampleEsIdToEs, map[string]string{}, map[string]bool{dp.Id: true}, nil)
 
 	specs := res[0].Data.EventSpecifications
 	if len(specs) != 2 {
@@ -440,5 +442,144 @@ func Test_remoteEsToTriggerIdToUrl_SingleTriggerHasNoSuffix(t *testing.T) {
 
 	if !reflect.DeepEqual(expected, res) {
 		t.Errorf("Unexpected trigger urls expected:%+v got:%+v", expected, res)
+	}
+}
+
+func dataStructureInTest(schemaType string, name string, version string) model.DataStructure {
+	return model.DataStructure{
+		ResourceType: "data-structure",
+		Meta:         model.DataStructureMeta{SchemaType: schemaType},
+		Data:         map[string]any{"self": map[string]any{"vendor": "com.acme", "name": name, "format": "jsonschema", "version": version}},
+	}
+}
+
+func Test_refsRelativeTo(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := map[string]model.DataStructure{
+		filepath.Join(root, "data-structures", "com.acme", "click.yaml"):                 dataStructureInTest("event", "click", "1-0-1"),
+		filepath.Join(root, "data-structures", "com.acme", "click-2.yaml"):               dataStructureInTest("event", "click", "1-0-1"),
+		filepath.Join(root, "data-structures", "com.acme", "view.yaml"):                  dataStructureInTest("event", "view", "3-0-0"),
+		filepath.Join(root, "data-products", "data-structures", "com.acme", "user.yaml"): dataStructureInTest("entity", "user", "2-0-0"),
+	}
+	for file := range written {
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fromDataProducts, err := refsRelativeTo(filepath.Join(root, "data-products"), written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFromDataProducts := localRefs{
+		"iglu:com.acme/click/jsonschema/1-0-1": {ref: "../data-structures/com.acme/click-2.yaml", schemaType: "event"},
+		"iglu:com.acme/user/jsonschema/2-0-0":  {ref: "./data-structures/com.acme/user.yaml", schemaType: "entity"},
+		"iglu:com.acme/view/jsonschema/3-0-0":  {ref: "../data-structures/com.acme/view.yaml", schemaType: "event"},
+	}
+	if !reflect.DeepEqual(fromDataProducts, wantFromDataProducts) {
+		t.Errorf("unexpected refs from the tracking plans folder\nwant: %v\ngot:  %v", wantFromDataProducts, fromDataProducts)
+	}
+
+	fromSourceApps, err := refsRelativeTo(filepath.Join(root, "data-products", "source-apps"), written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromSourceApps["iglu:com.acme/user/jsonschema/2-0-0"].ref != "../data-structures/com.acme/user.yaml" {
+		t.Errorf("unexpected ref from the source apps folder: %v", fromSourceApps)
+	}
+
+	none, err := refsRelativeTo(root, nil)
+	if err != nil || len(none) != 0 {
+		t.Errorf("expected no refs without data structures, got %v %v", none, err)
+	}
+
+	broken := map[string]model.DataStructure{filepath.Join(root, "broken.yaml"): {Data: map[string]any{"self": "nope"}}}
+	_, err = refsRelativeTo(root, broken)
+	if err == nil {
+		t.Error("expected an error for a data structure whose self cannot be read")
+	}
+
+	missing := map[string]model.DataStructure{filepath.Join(root, "missing.yaml"): dataStructureInTest("event", "missing", "1-0-0")}
+	_, err = refsRelativeTo(root, missing)
+	if err == nil {
+		t.Error("expected an error for a file that was not written")
+	}
+
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(filepath.Join(root, "data-structures", "com.acme"), link); err != nil {
+		t.Fatal(err)
+	}
+	behindLink, err := refsRelativeTo(filepath.Join(root, "data-products"), map[string]model.DataStructure{filepath.Join(link, "click.yaml"): dataStructureInTest("event", "click", "1-0-1")})
+	if err != nil || behindLink["iglu:com.acme/click/jsonschema/1-0-1"].ref != "../data-structures/com.acme/click.yaml" {
+		t.Errorf("expected the ref to lead to the file behind the link, got %v %v", behindLink, err)
+	}
+}
+
+func Test_remoteToLocal_RefersToTheFileOfTheDownloadedVersion(t *testing.T) {
+	refs := localRefs{
+		"iglu:com.acme/click/jsonschema/1-0-1": {ref: "../data-structures/com.acme/click.yaml", schemaType: "event"},
+		"iglu:com.acme/user/jsonschema/2-0-0":  {ref: "../data-structures/com.acme/user.yaml", schemaType: "entity"},
+		"iglu:com.acme/view/jsonschema/1-0-0":  {ref: "../data-structures/com.acme/view.yaml", schemaType: "event"},
+	}
+	entities := console.Entities{
+		Tracked: []console.Entity{
+			{Source: "iglu:com.acme/user/jsonschema/2-0-0"},
+			{Source: "iglu:com.acme/user/jsonschema/1-0-0"},
+			{Source: "iglu:com.acme/view/jsonschema/1-0-0"},
+		},
+		Enriched: []console.Entity{{Source: "iglu:com.acme/user/jsonschema/2-0-0"}, {Source: "iglu:com.acme/geo/jsonschema/1-0-0"}},
+	}
+	sourceFiles := func(refs []model.SchemaRef) []string {
+		files := []string{}
+		for _, ref := range refs {
+			files = append(files, ref.Source+" "+ref.SourceFile)
+		}
+		return files
+	}
+	wantTracked := []string{
+		"iglu:com.acme/user/jsonschema/2-0-0 ../data-structures/com.acme/user.yaml",
+		"iglu:com.acme/user/jsonschema/1-0-0 ",
+		"iglu:com.acme/view/jsonschema/1-0-0 ",
+	}
+	wantEnriched := []string{"iglu:com.acme/user/jsonschema/2-0-0 ../data-structures/com.acme/user.yaml", "iglu:com.acme/geo/jsonschema/1-0-0 "}
+
+	eventFrom := func(source string) *console.EventWrapper {
+		event := &console.EventWrapper{}
+		event.Source = source
+		return event
+	}
+
+	spec := remoteEsToLocal(console.RemoteEventSpec{
+		Event:    eventFrom("iglu:com.acme/click/jsonschema/1-0-1"),
+		Entities: entities,
+	}, nil, nil, nil, refs)
+	if spec.Event.SourceFile != "../data-structures/com.acme/click.yaml" || spec.Event.Source != "iglu:com.acme/click/jsonschema/1-0-1" {
+		t.Errorf("expected the event to refer to the downloaded file, got %+v", spec.Event)
+	}
+	if !reflect.DeepEqual(sourceFiles(spec.Entities.Tracked), wantTracked) || !reflect.DeepEqual(sourceFiles(spec.Entities.Enriched), wantEnriched) {
+		t.Errorf("unexpected entities of the event specification: %v %v", sourceFiles(spec.Entities.Tracked), sourceFiles(spec.Entities.Enriched))
+	}
+
+	entityAsEvent := remoteEsToLocal(console.RemoteEventSpec{
+		Event: eventFrom("iglu:com.acme/user/jsonschema/2-0-0"),
+	}, nil, nil, nil, refs)
+	if entityAsEvent.Event.SourceFile != "" {
+		t.Errorf("expected an entity used as an event to keep its iglu uri, got %+v", entityAsEvent.Event)
+	}
+
+	sa := remoteSaToLocal(console.RemoteSourceApplication{Entities: entities}, refs)
+	if !reflect.DeepEqual(sourceFiles(sa.Entities.Tracked), wantTracked) || !reflect.DeepEqual(sourceFiles(sa.Entities.Enriched), wantEnriched) {
+		t.Errorf("unexpected entities of the source application: %v %v", sourceFiles(sa.Entities.Tracked), sourceFiles(sa.Entities.Enriched))
+	}
+
+	withoutRefs := remoteSaToLocal(console.RemoteSourceApplication{Entities: entities}, nil)
+	if !reflect.DeepEqual(sourceFiles(withoutRefs.Entities.Tracked), []string{"iglu:com.acme/user/jsonschema/2-0-0 ", "iglu:com.acme/user/jsonschema/1-0-0 ", "iglu:com.acme/view/jsonschema/1-0-0 "}) {
+		t.Errorf("expected iglu uris without downloaded data structures, got %v", sourceFiles(withoutRefs.Entities.Tracked))
 	}
 }

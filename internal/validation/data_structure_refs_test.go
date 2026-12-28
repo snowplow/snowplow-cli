@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/snowplow/snowplow-cli/internal/console"
+	"github.com/snowplow/snowplow-cli/internal/download"
 	"github.com/snowplow/snowplow-cli/internal/logging"
 	"github.com/snowplow/snowplow-cli/internal/model"
 	"github.com/snowplow/snowplow-cli/internal/release"
@@ -671,5 +672,82 @@ func TestValidateDataProductsWithClient_FixStillReportsWhatItCannotFix(t *testin
 	}
 	if string(fixed) != fmt.Sprintf(refDataProduct, 4) {
 		t.Errorf("Expected the version to be fixed, got:\n%s", fixed)
+	}
+}
+
+type dataStructuresTransport struct {
+	MockDataProductRemoteTransport
+}
+
+const downloadableDataStructures = `[
+  {"hash": "hash-checkout", "vendor": "com.example", "name": "checkout", "format": "jsonschema", "meta": {"hidden": false, "schemaType": "event", "customData": {}}, "deployments": [{"version": "1-0-0", "env": "DEV", "contentHash": "a"}]},
+  {"hash": "hash-cart", "vendor": "com.example", "name": "cart", "format": "jsonschema", "meta": {"hidden": false, "schemaType": "entity", "customData": {}}, "deployments": [{"version": "1-0-1", "env": "DEV", "contentHash": "b"}]}
+]`
+
+const downloadableSchemas = `[
+  {"$schema": "http://iglucentral.com/schemas/com.snowplowanalytics.self-desc/schema/jsonschema/1-0-0#", "self": {"vendor": "com.example", "name": "checkout", "format": "jsonschema", "version": "1-0-0"}, "type": "object", "properties": {"a": {"type": "string"}}},
+  {"$schema": "http://iglucentral.com/schemas/com.snowplowanalytics.self-desc/schema/jsonschema/1-0-0#", "self": {"vendor": "com.example", "name": "cart", "format": "jsonschema", "version": "1-0-1"}, "type": "object", "properties": {}}
+]`
+
+func (m *dataStructuresTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	respond := func(body string) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	}
+	switch {
+	case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/data-structures/v1/schemas/versions"):
+		return respond(downloadableSchemas)
+	case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/data-structures/v1"):
+		return respond(downloadableDataStructures)
+	}
+	return m.MockDataProductRemoteTransport.RoundTrip(req)
+}
+
+func TestDownload_RefersToDownloadedDataStructuresAndValidates(t *testing.T) {
+	for _, ext := range []string{"yaml", "json"} {
+		t.Run(ext, func(t *testing.T) {
+			root := t.TempDir()
+			tracking := filepath.Join(root, "data-products")
+			var logOutput bytes.Buffer
+			ctx := logging.ContextWithLogger(context.Background(), slog.New(slog.NewTextHandler(&logOutput, nil)))
+			transport := &dataStructuresTransport{}
+			transport.dataProducts = versionRemoteDataProducts
+			mockClient := createMockDataProductClient(transport)
+			files := util.Files{
+				DataProductsLocation:   tracking,
+				SourceAppsLocation:     "source-apps",
+				ExtentionPreference:    ext,
+				ImagesLocation:         "images",
+				DataStructuresLocation: filepath.Join(root, "data-structures"),
+			}
+
+			err := download.DownloadDataProductsAndRelatedResources(files, ctx, mockClient, false, true)
+			if err != nil {
+				t.Fatalf("download failed: %v", err)
+			}
+
+			for _, name := range []string{"checkout", "cart"} {
+				if _, err := os.Stat(filepath.Join(root, "data-structures", "com.example", name+"."+ext)); err != nil {
+					t.Errorf("expected the data structure %s to be downloaded: %v", name, err)
+				}
+			}
+			written, err := os.ReadFile(filepath.Join(tracking, "checkout."+ext))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRef := "source:\n                $ref: ../data-structures/com.example/checkout.yaml\n"
+			wantUri := "- source: iglu:com.example/cart/jsonschema/1-0-0\n"
+			if ext == "json" {
+				wantRef = `"source": {` + "\n            " + `"$ref": "../data-structures/com.example/checkout.json"` + "\n          }"
+				wantUri = `"source": "iglu:com.example/cart/jsonschema/1-0-0"`
+			}
+			if !strings.Contains(string(written), wantRef) || !strings.Contains(string(written), wantUri) {
+				t.Errorf("expected a ref to the downloaded version and an iglu uri for another version, got:\n%s", written)
+			}
+
+			err = ValidateDataProductsWithClient(ctx, mockClient, []string{tracking}, tracking, false, false, 1, false)
+			if err != nil {
+				t.Errorf("Expected a download with refs to validate, got: %v\n%s", err, logOutput.String())
+			}
+		})
 	}
 }
