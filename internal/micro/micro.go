@@ -201,24 +201,24 @@ func Run(ctx context.Context, opts Options) error {
 		return unlessStopped(ctx, err)
 	}
 	started, err := supervise(ctx, micro, src, f, server)
-	err = unlessStopped(ctx, err)
-	if err != nil || opts.Dump == "" {
-		return err
-	}
-	err = dumpOnExit(ctx, opts, started)
-	if err != nil {
-		keepEvents = true
-		return fmt.Errorf("could not write the events, Micro keeps running with them until the next start on this port, retry with 'snowplow-cli events sandbox dump --port %d --output FILE': %w", opts.Port, err)
-	}
-	return nil
+	keepEvents, err = saveEvents(ctx, opts, started, unlessStopped(ctx, err))
+	return err
 }
 
-func dumpOnExit(ctx context.Context, opts Options, started bool) error {
+func saveEvents(ctx context.Context, opts Options, started bool, stopErr error) (bool, error) {
+	if opts.Dump == "" {
+		return false, stopErr
+	}
 	if !started {
 		slog.Warn("stopped before Micro was ready, no events were written", "file", opts.Dump)
-		return nil
+		return false, stopErr
 	}
-	return Dump(context.WithoutCancel(ctx), DumpOptions{Port: opts.Port, Output: opts.Dump}, io.Discard)
+
+	err := Dump(context.WithoutCancel(ctx), DumpOptions{Port: opts.Port, Output: opts.Dump}, io.Discard)
+	if err == nil || errors.Is(stopErr, errMicroStopped) {
+		return false, stopErr
+	}
+	return true, errors.Join(stopErr, fmt.Errorf("could not write the events, Micro keeps running with them until the next start on this port, retry with 'snowplow-cli events sandbox dump --port %d --output FILE': %w", opts.Port, err))
 }
 
 func unlessStopped(ctx context.Context, err error) error {
