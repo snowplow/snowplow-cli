@@ -56,6 +56,15 @@ func NewSchemaDeployChecker(cnx context.Context, c *ApiClient) (*SchemaDeployChe
 }
 
 func (sdc *SchemaDeployCheckProvider) IsDSDeployed(uri string) (bool, []string, error) {
+	return sdc.isDeployedIn(uri, []DataStructureEnv{DEV, PROD})
+}
+
+func (sdc *SchemaDeployCheckProvider) IsDSDeployedToProd(uri string) (bool, error) {
+	found, _, err := sdc.isDeployedIn(uri, []DataStructureEnv{PROD})
+	return found, err
+}
+
+func (sdc *SchemaDeployCheckProvider) isDeployedIn(uri string, envs []DataStructureEnv) (bool, []string, error) {
 	splut := strings.Split(strings.TrimPrefix(uri, "iglu:"), "/")
 
 	if len(splut) != 4 {
@@ -74,15 +83,15 @@ func (sdc *SchemaDeployCheckProvider) IsDSDeployed(uri string) (bool, []string, 
 
 	for _, ds := range sdc.dsList {
 		if ds.Vendor == splut[0] && ds.Name == splut[1] && ds.Format == splut[2] {
-			return sdc.isVersionDeployed(ds, uri, splut[3])
+			return sdc.isVersionDeployed(ds, uri, splut[3], envs)
 		}
 	}
 
 	return false, nil, nil
 }
 
-func (sdc *SchemaDeployCheckProvider) isVersionDeployed(ds ListResponse, uri string, version string) (bool, []string, error) {
-	if resolvedInConsole(ds.Deployments, uri, version) {
+func (sdc *SchemaDeployCheckProvider) isVersionDeployed(ds ListResponse, uri string, version string, envs []DataStructureEnv) (bool, []string, error) {
+	if resolvedInConsole(ds.Deployments, uri, version, envs) {
 		return true, nil, nil
 	}
 
@@ -91,7 +100,7 @@ func (sdc *SchemaDeployCheckProvider) isVersionDeployed(ds ListResponse, uri str
 		return false, nil, err
 	}
 
-	if resolvedInConsole(deploys, uri, version) {
+	if resolvedInConsole(deploys, uri, version, envs) {
 		return true, nil, nil
 	}
 
@@ -110,9 +119,9 @@ func (sdc *SchemaDeployCheckProvider) isVersionDeployed(ds ListResponse, uri str
 	return false, foundVersions, nil
 }
 
-func resolvedInConsole(deployments []Deployment, uri string, version string) bool {
+func resolvedInConsole(deployments []Deployment, uri string, version string, envs []DataStructureEnv) bool {
 	for _, deployment := range deployments {
-		if deployment.Version == version && (deployment.Env == DEV || deployment.Env == PROD) {
+		if deployment.Version == version && slices.Contains(envs, deployment.Env) {
 			slog.Debug("validation", "msg", fmt.Sprintf("console resolved %s in %s", uri, deployment.Env))
 			return true
 		}

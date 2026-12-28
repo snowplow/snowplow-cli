@@ -26,7 +26,7 @@ import (
 
 type dpAction func(context.Context, *console.ApiClient, *release.DataProductChangeSet, bool) error
 
-func runDpWorkflow(cmd *cobra.Command, args []string, action dpAction) {
+func runDpWorkflow(cmd *cobra.Command, args []string, dataStructuresTarget console.DataStructureEnv, action dpAction) {
 	apiKeyId, _ := cmd.Flags().GetString("api-key-id")
 	apiKeySecret, _ := cmd.Flags().GetString("api-key")
 	host, _ := cmd.Flags().GetString("host")
@@ -35,6 +35,7 @@ func runDpWorkflow(cmd *cobra.Command, args []string, action dpAction) {
 	ghOut, _ := cmd.Flags().GetBool("gh-annotate")
 	managedFrom, _ := cmd.Flags().GetString("managed-from")
 	concurrentReq, _ := cmd.Flags().GetInt("concurrency")
+	publishDataStructures, _ := cmd.Flags().GetBool("publish-data-structures")
 
 	concurrentReq = limitConcurrencyAndLogChange(concurrentReq)
 	searchPaths := searchPathsOrDefaultAndLogIt(args)
@@ -46,7 +47,7 @@ func runDpWorkflow(cmd *cobra.Command, args []string, action dpAction) {
 
 	cnx := context.Background()
 
-	files, _, err := validation.ReadResourcesResolvingDataStructureRefs(cnx, searchPaths, basePath, ghOut)
+	files, localByFile, err := validation.ReadResourcesResolvingDataStructureRefs(cnx, searchPaths, basePath, ghOut)
 	if err != nil {
 		snplog.LogFatal(err)
 	}
@@ -63,7 +64,20 @@ func runDpWorkflow(cmd *cobra.Command, args []string, action dpAction) {
 
 	release.LockChanged(changes, managedFrom)
 
-	err = validation.Validate(cnx, c, files, nil, searchPaths, basePath, ghOut, false, changes.IdToFileName, changes.VersionMismatches, concurrentReq)
+	err = validation.Validate(cnx, c, files, localByFile, searchPaths, basePath, ghOut, false, changes.IdToFileName, changes.VersionMismatches, concurrentReq)
+	if err != nil {
+		snplog.LogFatal(err)
+	}
+
+	referenced := validation.ReferencedDataStructures{
+		Target:      dataStructuresTarget,
+		Publish:     publishDataStructures,
+		DryRun:      dryRun,
+		GhOut:       ghOut,
+		ManagedFrom: managedFrom,
+		BasePath:    basePath,
+	}
+	err = referenced.EnsurePublished(cnx, c, localByFile)
 	if err != nil {
 		snplog.LogFatal(err)
 	}
@@ -101,4 +115,5 @@ func addCommonDpFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().Bool("gh-annotate", false, "Output suitable for github workflow annotation (ignores -s)")
 	cmd.PersistentFlags().BoolP("dry-run", "d", false, "Only print planned changes without performing them")
 	cmd.PersistentFlags().IntP("concurrency", "c", 3, "The number of validation requests to perform at once (maximum 10)")
+	cmd.PersistentFlags().Bool("publish-data-structures", false, "Publish the data structure files that tracking plans and source apps reference with $ref when their version is not in Snowplow Console yet")
 }

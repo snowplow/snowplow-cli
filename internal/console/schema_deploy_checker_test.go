@@ -210,3 +210,47 @@ func Test_IsDeployed_ConsolePartialMatchIsNotDeployed(t *testing.T) {
 		}
 	}
 }
+
+func Test_IsDSDeployedToProd(t *testing.T) {
+	uri := "iglu:vendor/name/jsonschema/1-0-1"
+	listed := ListResponse{Hash: "hash", Vendor: "vendor", Name: "name", Format: "jsonschema"}
+	cases := []struct {
+		name        string
+		iglu        []string
+		latest      []Deployment
+		history     []Deployment
+		historyErr  error
+		wantProd    bool
+		wantAnyEnv  bool
+		wantProdErr bool
+	}{
+		{name: "on prod in the listing", latest: []Deployment{{Version: "1-0-1", Env: PROD}}, wantProd: true, wantAnyEnv: true},
+		{name: "on dev only", latest: []Deployment{{Version: "1-0-1", Env: DEV}}, history: []Deployment{{Version: "1-0-1", Env: DEV}}, wantAnyEnv: true},
+		{name: "on prod in the history", latest: []Deployment{{Version: "1-0-2", Env: PROD}}, history: []Deployment{{Version: "1-0-1", Env: PROD}}, wantProd: true, wantAnyEnv: true},
+		{name: "only validated", latest: []Deployment{{Version: "1-0-1", Env: VALIDATED}}, history: []Deployment{{Version: "1-0-1", Env: VALIDATED}}},
+		{name: "another version on prod", latest: []Deployment{{Version: "1-0-0", Env: PROD}}, history: []Deployment{{Version: "1-0-0", Env: PROD}}},
+		{name: "on iglu central", iglu: []string{uri}, wantProd: true, wantAnyEnv: true},
+		{name: "history cannot be read", latest: []Deployment{{Version: "1-0-0", Env: PROD}}, historyErr: errors.New("no history"), wantProdErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ds := listed
+			ds.Deployments = c.latest
+			checker := SchemaDeployCheckProvider{c.iglu, []ListResponse{ds}, func(hash string) ([]Deployment, error) {
+				if hash != "hash" {
+					t.Errorf("unexpected hash %s", hash)
+				}
+				return c.history, c.historyErr
+			}}
+
+			onProd, err := checker.IsDSDeployedToProd(uri)
+			if onProd != c.wantProd || (err != nil) != c.wantProdErr {
+				t.Errorf("IsDSDeployedToProd = %v %v, want %v, error %v", onProd, err, c.wantProd, c.wantProdErr)
+			}
+			inAnyEnv, _, _ := checker.IsDSDeployed(uri)
+			if inAnyEnv != c.wantAnyEnv {
+				t.Errorf("IsDSDeployed = %v, want %v", inAnyEnv, c.wantAnyEnv)
+			}
+		})
+	}
+}
