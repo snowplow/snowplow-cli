@@ -28,11 +28,13 @@ This command syncs local files with Snowplow Console. Tracking plans, event spec
 Tracking plans and source apps that exist in Snowplow Console are updated in place. Structural changes to event specs (name, event, entities) will instead create a new draft version of the event spec.
 Use 'release' to also release event specs, which changes the status in Snowplow Console to "published" and enables event spec inference.
 
+A data structure file that a tracking plan or source app references with $ref has to be in Snowplow Console before the sync. Publish it with 'ds publish dev', or pass --publish-data-structures to publish the referenced files that are missing to your development environment as part of this command.
+
 If no directory is provided then defaults to 'data-products' in the current directory. Source apps are stored in the nested 'source-apps' directory`,
 	Example: `  $ snowplow-cli dp sync
   $ snowplow-cli dp sync ./my-data-products`,
 	Run: func(cmd *cobra.Command, args []string) {
-		runDpWorkflow(cmd, args, func(cnx context.Context, c *console.ApiClient, changes *release.DataProductChangeSet, dryRun bool) error {
+		runDpWorkflow(cmd, args, console.DEV, func(cnx context.Context, c *console.ApiClient, changes *release.DataProductChangeSet, dryRun bool) error {
 			return release.Sync(cnx, c, changes, dryRun, false)
 		})
 	},

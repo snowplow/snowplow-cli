@@ -210,3 +210,110 @@ func Test_IsDeployed_ConsolePartialMatchIsNotDeployed(t *testing.T) {
 		}
 	}
 }
+
+func Test_IsDSDeployedToProd(t *testing.T) {
+	uri := "iglu:vendor/name/jsonschema/1-0-1"
+	listed := ListResponse{Hash: "hash", Vendor: "vendor", Name: "name", Format: "jsonschema"}
+	cases := []struct {
+		name        string
+		iglu        []string
+		latest      []Deployment
+		history     []Deployment
+		historyErr  error
+		wantProd    bool
+		wantAnyEnv  bool
+		wantProdErr bool
+	}{
+		{name: "on prod in the listing", latest: []Deployment{{Version: "1-0-1", Env: PROD}}, wantProd: true, wantAnyEnv: true},
+		{name: "on dev only", latest: []Deployment{{Version: "1-0-1", Env: DEV}}, history: []Deployment{{Version: "1-0-1", Env: DEV}}, wantAnyEnv: true},
+		{name: "on prod in the history", latest: []Deployment{{Version: "1-0-2", Env: PROD}}, history: []Deployment{{Version: "1-0-1", Env: PROD}}, wantProd: true, wantAnyEnv: true},
+		{name: "only validated", latest: []Deployment{{Version: "1-0-1", Env: VALIDATED}}, history: []Deployment{{Version: "1-0-1", Env: VALIDATED}}},
+		{name: "another version on prod", latest: []Deployment{{Version: "1-0-0", Env: PROD}}, history: []Deployment{{Version: "1-0-0", Env: PROD}}},
+		{name: "on iglu central", iglu: []string{uri}, wantProd: true, wantAnyEnv: true},
+		{name: "history cannot be read", latest: []Deployment{{Version: "1-0-0", Env: PROD}}, historyErr: errors.New("no history"), wantProdErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ds := listed
+			ds.Deployments = c.latest
+			checker := SchemaDeployCheckProvider{c.iglu, []ListResponse{ds}, func(hash string) ([]Deployment, error) {
+				if hash != "hash" {
+					t.Errorf("unexpected hash %s", hash)
+				}
+				return c.history, c.historyErr
+			}}
+
+			onProd, err := checker.IsDSDeployedToProd(uri)
+			if onProd != c.wantProd || (err != nil) != c.wantProdErr {
+				t.Errorf("IsDSDeployedToProd = %v %v, want %v, error %v", onProd, err, c.wantProd, c.wantProdErr)
+			}
+			inAnyEnv, _, _ := checker.IsDSDeployed(uri)
+			if inAnyEnv != c.wantAnyEnv {
+				t.Errorf("IsDSDeployed = %v, want %v", inAnyEnv, c.wantAnyEnv)
+			}
+		})
+	}
+}
+
+func Test_DeployedContentHash(t *testing.T) {
+	listed := ListResponse{Hash: "hash", Vendor: "vendor", Name: "name", Format: "jsonschema", Deployments: []Deployment{
+		{Version: "1-0-2", Env: DEV, ContentHash: "latest-dev"},
+		{Version: "1-0-1", Env: PROD, ContentHash: "latest-prod"},
+	}}
+	history := []Deployment{
+		{Version: "1-0-1", Env: DEV, ContentHash: "older-dev"},
+		{Version: "1-0-0", Env: PROD, ContentHash: "older-prod"},
+	}
+	cases := []struct {
+		name       string
+		uri        string
+		env        DataStructureEnv
+		historyErr error
+		wantHash   string
+		wantFound  bool
+		wantErr    bool
+		wantReads  int
+	}{
+		{name: "latest on dev", uri: "iglu:vendor/name/jsonschema/1-0-2", env: DEV, wantHash: "latest-dev", wantFound: true},
+		{name: "latest on prod", uri: "iglu:vendor/name/jsonschema/1-0-1", env: PROD, wantHash: "latest-prod", wantFound: true},
+		{name: "older on dev", uri: "iglu:vendor/name/jsonschema/1-0-1", env: DEV, wantHash: "older-dev", wantFound: true, wantReads: 1},
+		{name: "older on prod", uri: "iglu:vendor/name/jsonschema/1-0-0", env: PROD, wantHash: "older-prod", wantFound: true, wantReads: 1},
+		{name: "a version that is only on the other environment", uri: "iglu:vendor/name/jsonschema/1-0-2", env: PROD, wantReads: 1},
+		{name: "a version that was never published", uri: "iglu:vendor/name/jsonschema/2-0-0", env: DEV, wantReads: 1},
+		{name: "another name", uri: "iglu:vendor/other/jsonschema/1-0-2", env: DEV},
+		{name: "another vendor", uri: "iglu:other/name/jsonschema/1-0-2", env: DEV},
+		{name: "another format", uri: "iglu:vendor/name/avro/1-0-2", env: DEV},
+		{name: "not an iglu uri", uri: "vendor/name/1-0-2", env: DEV, wantErr: true},
+		{name: "history cannot be read", uri: "iglu:vendor/name/jsonschema/1-0-1", env: DEV, historyErr: errors.New("no history"), wantErr: true, wantReads: 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reads := 0
+			unrelated := ListResponse{Hash: "unrelated", Vendor: "vendor", Name: "unrelated", Format: "jsonschema", Deployments: listed.Deployments}
+			checker := SchemaDeployCheckProvider{nil, []ListResponse{unrelated, listed}, func(hash string) ([]Deployment, error) {
+				reads++
+				return history, c.historyErr
+			}}
+
+			hash, found, err := checker.DeployedContentHash(c.uri, c.env)
+
+			if hash != c.wantHash || found != c.wantFound || (err != nil) != c.wantErr || reads != c.wantReads {
+				t.Errorf("got %q %v %v after %d history reads, want %q %v error %v after %d", hash, found, err, reads, c.wantHash, c.wantFound, c.wantErr, c.wantReads)
+			}
+		})
+	}
+}
+
+func Test_IsOnIgluCentral(t *testing.T) {
+	checker := SchemaDeployCheckProvider{[]string{"iglu:com.acme/click/jsonschema/1-0-0"}, nil, nil}
+	cases := map[string]bool{
+		"iglu:com.acme/click/jsonschema/1-0-0":                           true,
+		"iglu:com.acme/click/jsonschema/1-0-1":                           false,
+		"iglu:com.snowplowanalytics.snowplow/page_view/jsonschema/1-0-0": true,
+	}
+	for uri, want := range cases {
+		if got := checker.IsOnIgluCentral(uri); got != want {
+			t.Errorf("IsOnIgluCentral(%s) = %v, want %v", uri, got, want)
+		}
+	}
+}
