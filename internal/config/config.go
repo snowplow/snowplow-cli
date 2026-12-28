@@ -11,7 +11,6 @@ OF THE SOFTWARE, YOU AGREE TO THE TERMS OF SUCH LICENSE AGREEMENT.
 package config
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -232,6 +231,14 @@ func missingFlags(cmd *cobra.Command, required []string) ([]string, error) {
 	return missingVars, nil
 }
 
+type MissingConfigError struct {
+	message string
+}
+
+func (e *MissingConfigError) Error() string {
+	return e.message
+}
+
 func missingConfigError(missingVars []string) error {
 	var errorMsg strings.Builder
 	if len(missingVars) == 1 {
@@ -260,7 +267,7 @@ Required variables:`)
 See 'snowplow-cli --help' for config file and .env file locations.
 Get API credentials at: https://docs.snowplow.io/docs/using-the-snowplow-console/managing-console-api-authentication/`)
 
-	return errors.New(errorMsg.String())
+	return &MissingConfigError{message: errorMsg.String()}
 }
 
 func savedLogin(cmd *cobra.Command) (*auth.Login, error) {

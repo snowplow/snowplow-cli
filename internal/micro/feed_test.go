@@ -229,3 +229,30 @@ func TestFeed_AsksIgluCentralAgainOnceAMissIsOld(t *testing.T) {
 		t.Fatalf("code=%d body=%s hits=%d", code, body, central.hits.Load())
 	}
 }
+
+func TestFeed_LooksOnDiskThenInConsoleThenInIgluCentral(t *testing.T) {
+	central := newCentralStub(t)
+	f := newFeed(newIgluCentral(central.server.URL))
+	old := schemaKey{vendor: "com.acme", name: "click", format: "jsonschema", version: "1-0-0"}
+	current := schemaKey{vendor: "com.acme", name: "click", format: "jsonschema", version: "1-0-1"}
+	f.published = catalog{old: []byte(`{"from":"console 1-0-0"}`), current: []byte(`{"from":"console 1-0-1"}`)}
+	f.schemas.Store(&catalog{current: []byte(`{"from":"disk 1-0-1"}`)})
+
+	_, body, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-1", nil)
+	if body != `{"from":"disk 1-0-1"}` {
+		t.Fatalf("a version on disk was not preferred: %s", body)
+	}
+
+	code, body, _ := get(t, f.handler(), "/schemas/com.acme/click/jsonschema/1-0-0", nil)
+	if code != http.StatusOK || body != `{"from":"console 1-0-0"}` {
+		t.Fatalf("a version that is only in Console: code=%d body=%s", code, body)
+	}
+	if central.hits.Load() != 0 {
+		t.Fatal("Iglu Central was asked for a schema that Console has")
+	}
+
+	_, body, _ = get(t, f.handler(), "/schemas/com.acme/click/jsonschema/2-0-0", nil)
+	if body != "central:/schemas/com.acme/click/jsonschema/2-0-0" {
+		t.Fatalf("a version that is nowhere else did not come from Iglu Central: %s", body)
+	}
+}

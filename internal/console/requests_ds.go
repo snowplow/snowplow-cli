@@ -386,6 +386,35 @@ func getLatestSchemaVersions(cnx context.Context, client *ApiClient) (map[string
 	return dsDataMap, nil
 }
 
+func GetAllSchemaVersions(cnx context.Context, client *ApiClient) ([]map[string]any, error) {
+	req, err := http.NewRequestWithContext(cnx, http.MethodGet, client.BaseUrl+"/data-structures/v1/schemas/versions", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	addStandardHeaders(req, client)
+	resp, err := client.Http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer closeBody(cnx, resp.Body)
+	rbody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("not expected response code %d", resp.StatusCode)
+	}
+
+	var schemas []map[string]any
+	err = kjson.Unmarshal(rbody, &schemas)
+	if err != nil {
+		return nil, err
+	}
+
+	return schemas, nil
+}
+
 func matchesAnyPrefix(dsResp ListResponse, match []string) bool {
 	matched := false
 	for _, m := range match {
